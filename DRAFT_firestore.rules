@@ -1,0 +1,935 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Hardened Global Helpers
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedMainAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'joaobatistakufundalaclementecl@gmail.com';
+    }
+
+    function userExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function getUserDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function isMainAdmin() {
+      return isBootstrappedMainAdmin() || (
+        isVerifiedUser() &&
+        userExists(request.auth.uid) &&
+        getUserDoc(request.auth.uid).role == 'main_admin' &&
+        getUserDoc(request.auth.uid).status == 'active'
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedMainAdmin() || (
+        isVerifiedUser() &&
+        userExists(request.auth.uid) &&
+        (getUserDoc(request.auth.uid).role == 'main_admin' || getUserDoc(request.auth.uid).role == 'aux_admin') &&
+        getUserDoc(request.auth.uid).status == 'active'
+      );
+    }
+
+    function isPlatformActive() {
+      return !exists(/databases/$(database)/documents/platformSettings/global) ||
+        get(/databases/$(database)/documents/platformSettings/global).data.isNeutralized != true;
+    }
+
+    function isActiveAccount() {
+      return isVerifiedUser() && (
+        isMainAdmin() || (
+          isPlatformActive() && (
+            !userExists(request.auth.uid) ||
+            getUserDoc(request.auth.uid).status == 'active'
+          )
+        )
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Phase 4 - Pillar 2)
+    // -------------------------------------------------------------------------
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'email', 'phone', 'role', 'status',
+          'termsAccepted', 'termsAcceptedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'email', 'phone', 'secondPassword', 'role', 'status',
+          'suspensionReason', 'bio', 'termsAccepted', 'termsAcceptedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.email is string && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 40
+        && (data.email.size() >= 3 || data.phone.size() >= 6)
+        && (!('secondPassword' in data) || (data.secondPassword is string && data.secondPassword.size() >= 4 && data.secondPassword.size() <= 64))
+        && data.role in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.status in ['active', 'suspended']
+        && (!('suspensionReason' in data) || (data.suspensionReason is string && data.suspensionReason.size() <= 400))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
+        && data.termsAccepted == true
+        && data.termsAcceptedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll(['id', 'name', 'role', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'role', 'status', 'bio', 'createdAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.role in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.status in ['active', 'suspended']
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'description', 'priceKz', 'imageUrl',
+          'instructorId', 'instructorName', 'status', 'modules', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'description', 'priceKz', 'imageUrl',
+          'instructorId', 'instructorName', 'status', 'modules', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 2000
+        && data.priceKz is number && data.priceKz >= 0 && data.priceKz <= 100000000
+        && data.imageUrl is string && data.imageUrl.size() <= 450000
+        && isValidId(data.instructorId)
+        && data.instructorName is string && data.instructorName.size() >= 2 && data.instructorName.size() <= 120
+        && data.status in ['pending_approval', 'published', 'archived', 'rejected']
+        && data.modules is list && data.modules.size() <= 30
+        && (data.modules.size() == 0 || (data.modules[0] is map && data.modules[0].title is string))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBook(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'author', 'category', 'description', 'priceKz',
+          'format', 'stock', 'imageUrl', 'sellerId', 'sellerName', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'author', 'category', 'description', 'priceKz',
+          'format', 'stock', 'imageUrl', 'sellerId', 'sellerName', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.author is string && data.author.size() >= 2 && data.author.size() <= 120
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 2000
+        && data.priceKz is number && data.priceKz >= 0 && data.priceKz <= 100000000
+        && data.format in ['Digital (PDF/EPUB)', 'Físico (Entrega)', 'Digital + Físico']
+        && data.stock is number && data.stock >= 0 && data.stock <= 100000
+        && data.imageUrl is string && data.imageUrl.size() <= 450000
+        && isValidId(data.sellerId)
+        && data.sellerName is string && data.sellerName.size() >= 2 && data.sellerName.size() <= 120
+        && data.status in ['pending_approval', 'published', 'archived', 'rejected']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'id', 'buyerId', 'buyerName', 'sellerId', 'sellerName',
+          'itemType', 'itemId', 'itemTitle', 'grossAmountKz',
+          'platformCommissionKz', 'sellerNetKz', 'paymentMethod',
+          'paymentReference', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'buyerId', 'buyerName', 'sellerId', 'sellerName',
+          'itemType', 'itemId', 'itemTitle', 'grossAmountKz',
+          'platformCommissionKz', 'sellerNetKz', 'paymentMethod',
+          'paymentReference', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.buyerId)
+        && data.buyerName is string && data.buyerName.size() >= 2 && data.buyerName.size() <= 120
+        && isValidId(data.sellerId)
+        && data.sellerName is string && data.sellerName.size() >= 2 && data.sellerName.size() <= 120
+        && data.itemType in ['course', 'book']
+        && isValidId(data.itemId)
+        && data.itemTitle is string && data.itemTitle.size() >= 2 && data.itemTitle.size() <= 200
+        && data.grossAmountKz is number && data.grossAmountKz >= 0
+        && data.platformCommissionKz is number && data.platformCommissionKz >= 0
+        && data.sellerNetKz is number && data.sellerNetKz >= 0
+        && (data.platformCommissionKz + data.sellerNetKz) == data.grossAmountKz
+        && (data.grossAmountKz == 0 || (data.platformCommissionKz >= (data.grossAmountKz * 0.19) && data.platformCommissionKz <= (data.grossAmountKz * 0.21)))
+        && data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 120
+        && data.paymentReference is string && data.paymentReference.size() >= 2 && data.paymentReference.size() <= 80
+        && data.status in ['confirmed', 'pending_verification']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEnrollment(data) {
+      return data.keys().hasAll([
+          'id', 'studentId', 'instructorId', 'courseId',
+          'completedLessonIds', 'enrolledAt', 'lastAccessedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'studentId', 'instructorId', 'courseId',
+          'completedLessonIds', 'enrolledAt', 'lastAccessedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && isValidId(data.instructorId)
+        && isValidId(data.courseId)
+        && data.completedLessonIds is list && data.completedLessonIds.size() <= 300
+        && (data.completedLessonIds.size() == 0 || data.completedLessonIds[0] is string)
+        && data.enrolledAt is timestamp
+        && data.lastAccessedAt is timestamp;
+    }
+
+    function isValidCertificate(data) {
+      return data.keys().hasAll([
+          'id', 'verificationCode', 'studentId', 'studentName',
+          'instructorId', 'courseId', 'courseTitle', 'instructorName',
+          'totalHours', 'issuedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'verificationCode', 'studentId', 'studentName',
+          'instructorId', 'courseId', 'courseTitle', 'instructorName',
+          'totalHours', 'issuedAt'
+        ])
+        && isValidId(data.id)
+        && data.verificationCode is string && data.verificationCode.size() >= 4 && data.verificationCode.size() <= 64
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120
+        && isValidId(data.instructorId)
+        && isValidId(data.courseId)
+        && data.courseTitle is string && data.courseTitle.size() >= 2 && data.courseTitle.size() <= 200
+        && data.instructorName is string && data.instructorName.size() >= 2 && data.instructorName.size() <= 120
+        && data.totalHours is number && data.totalHours >= 1 && data.totalHours <= 10000
+        && data.issuedAt is timestamp;
+    }
+
+    function isValidWarning(data) {
+      return data.keys().hasAll([
+          'id', 'instructorId', 'instructorName', 'infractionLevel',
+          'reason', 'penaltyAmountKz', 'acknowledgedByInstructor',
+          'issuedById', 'issuedByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'instructorId', 'instructorName', 'infractionLevel',
+          'reason', 'penaltyAmountKz', 'acknowledgedByInstructor',
+          'acknowledgedAt', 'issuedById', 'issuedByName', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.instructorId)
+        && data.instructorName is string && data.instructorName.size() >= 2 && data.instructorName.size() <= 120
+        && data.infractionLevel in [1, 2]
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 800
+        && data.penaltyAmountKz is number && data.penaltyAmountKz >= 0
+        && data.acknowledgedByInstructor is bool
+        && (!('acknowledgedAt' in data) || data.acknowledgedAt is timestamp)
+        && isValidId(data.issuedById)
+        && data.issuedByName is string && data.issuedByName.size() >= 2 && data.issuedByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPayout(data) {
+      return data.keys().hasAll([
+          'id', 'recipientId', 'recipientName', 'amountKz', 'method',
+          'reference', 'confirmedById', 'confirmedByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'recipientId', 'recipientName', 'amountKz', 'method',
+          'reference', 'confirmedById', 'confirmedByName', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.recipientId)
+        && data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 120
+        && data.amountKz is number && data.amountKz > 0
+        && data.method is string && data.method.size() >= 2 && data.method.size() <= 120
+        && data.reference is string && data.reference.size() >= 2 && data.reference.size() <= 80
+        && isValidId(data.confirmedById)
+        && data.confirmedByName is string && data.confirmedByName.size() >= 2 && data.confirmedByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'userRole', 'grossAmountKz', 'adminFeeKz',
+          'netAmountKz', 'balanceBeforeKz', 'remainingBalanceKz', 'method',
+          'destination', 'reference', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userRole', 'grossAmountKz', 'adminFeeKz',
+          'netAmountKz', 'balanceBeforeKz', 'remainingBalanceKz', 'method',
+          'destination', 'reference', 'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 120
+        && data.userRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.grossAmountKz is number && data.grossAmountKz >= 100 && data.grossAmountKz <= 100000000
+        && data.adminFeeKz is number && data.adminFeeKz > 0
+        && data.netAmountKz is number && data.netAmountKz > 0
+        && (data.adminFeeKz + data.netAmountKz) == data.grossAmountKz
+        && data.adminFeeKz >= (data.grossAmountKz * 0.19) && data.adminFeeKz <= (data.grossAmountKz * 0.21)
+        && data.balanceBeforeKz is number && data.balanceBeforeKz >= data.grossAmountKz
+        && data.remainingBalanceKz is number && data.remainingBalanceKz >= 0
+        && (data.balanceBeforeKz - data.grossAmountKz) == data.remainingBalanceKz
+        && data.method in ['Multicaixa Express', 'Transferência Bancária IBAN']
+        && data.destination is string && data.destination.size() >= 4 && data.destination.size() <= 160
+        && data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 80
+        && data.status == 'confirmed'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+          'id', 'senderId', 'senderName', 'senderRole',
+          'recipientId', 'recipientName', 'recipientRole',
+          'subject', 'body', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'senderId', 'senderName', 'senderRole',
+          'recipientId', 'recipientName', 'recipientRole',
+          'subject', 'body', 'read', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120
+        && data.senderRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && isValidId(data.recipientId)
+        && data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 120
+        && data.recipientRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidComplaint(data) {
+      return data.keys().hasAll([
+          'id', 'reporterId', 'reporterName', 'targetType',
+          'targetTitle', 'description', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reporterId', 'reporterName', 'targetType',
+          'targetTitle', 'description', 'status', 'adminNotes',
+          'resolvedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.reporterId)
+        && data.reporterName is string && data.reporterName.size() >= 2 && data.reporterName.size() <= 120
+        && data.targetType in ['course', 'book', 'user', 'platform']
+        && data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 160
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 2000
+        && data.status in ['open', 'in_review', 'resolved']
+        && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 1000))
+        && (!('resolvedByName' in data) || (data.resolvedByName is string && data.resolvedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRequest(data) {
+      return data.keys().hasAll([
+          'id', 'requestedById', 'requestedByName', 'type',
+          'targetId', 'targetLabel', 'payload', 'justification',
+          'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'requestedById', 'requestedByName', 'type',
+          'targetId', 'targetLabel', 'payload', 'justification',
+          'status', 'reviewedByName', 'reviewedAt', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.requestedById)
+        && data.requestedByName is string && data.requestedByName.size() >= 2 && data.requestedByName.size() <= 120
+        && data.type in ['suspend_user', 'reactivate_user', 'delete_course', 'delete_book', 'confirm_payout', 'issue_penalty']
+        && isValidId(data.targetId)
+        && data.targetLabel is string && data.targetLabel.size() >= 2 && data.targetLabel.size() <= 200
+        && data.payload is map
+        && data.justification is string && data.justification.size() >= 2 && data.justification.size() <= 1000
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'actorId', 'actorName', 'actorRole', 'action', 'details', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'actorId', 'actorName', 'actorRole', 'action', 'details', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.actorId)
+        && data.actorName is string && data.actorName.size() >= 2 && data.actorName.size() <= 120
+        && data.actorRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.details is string && data.details.size() >= 2 && data.details.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFraudAttempt(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'userEmail', 'userPhone',
+          'userRole', 'attemptCount', 'context', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userEmail', 'userPhone',
+          'userRole', 'attemptCount', 'context', 'status',
+          'verificationNotes', 'reviewedByName', 'reviewedAt', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 120
+        && data.userEmail is string && data.userEmail.size() <= 160
+        && data.userPhone is string && data.userPhone.size() <= 40
+        && data.userRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.attemptCount is number && data.attemptCount >= 2 && data.attemptCount <= 10
+        && data.context is string && data.context.size() >= 3 && data.context.size() <= 300
+        && data.status in ['pending_review', 'verified_released', 'confirmed_fraud']
+        && (!('verificationNotes' in data) || (data.verificationNotes is string && data.verificationNotes.size() <= 1000))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll(['id', 'isNeutralized', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'isNeutralized', 'neutralizedReason', 'neutralizedById',
+          'neutralizedByName', 'neutralizedAt', 'reactivatedByName',
+          'reactivatedAt', 'updatedAt'
+        ])
+        && data.id == 'global'
+        && data.isNeutralized is bool
+        && (!('neutralizedReason' in data) || (data.neutralizedReason is string && data.neutralizedReason.size() <= 500))
+        && (!('neutralizedById' in data) || isValidId(data.neutralizedById))
+        && (!('neutralizedByName' in data) || (data.neutralizedByName is string && data.neutralizedByName.size() <= 120))
+        && (!('neutralizedAt' in data) || data.neutralizedAt is timestamp)
+        && (!('reactivatedByName' in data) || (data.reactivatedByName is string && data.reactivatedByName.size() <= 120))
+        && (!('reactivatedAt' in data) || data.reactivatedAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().id == userId
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().termsAcceptedAt == request.time
+        && (incoming().role in ['student', 'instructor', 'seller'] || isBootstrappedMainAdmin());
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().termsAcceptedAt == existing().termsAcceptedAt
+        && incoming().updatedAt == request.time
+        && (
+          (isMainAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'suspensionReason', 'role', 'updatedAt']))
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'bio', 'secondPassword', 'updatedAt'])
+          )
+          || (
+            isOwner(userId)
+            && existing().role != 'main_admin'
+            && existing().status == 'active'
+            && incoming().role == existing().role
+            && incoming().status == 'suspended'
+            && incoming().suspensionReason is string
+            && incoming().suspensionReason.size() >= 10
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'suspensionReason', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /publicProfiles/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (existing().status == 'active' || isAdmin());
+      allow list: if isSignedIn() && (existing().status == 'active' || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidPublicProfile(incoming())
+        && incoming().id == userId
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && (incoming().role in ['student', 'instructor', 'seller'] || isBootstrappedMainAdmin());
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidPublicProfile(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isMainAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role']))
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'bio'])
+          )
+          || (
+            isOwner(userId)
+            && existing().role != 'main_admin'
+            && existing().status == 'active'
+            && incoming().role == existing().role
+            && incoming().status == 'suspended'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /courses/{courseId} {
+      allow get: if isValidId(courseId) && (
+        existing().status == 'published'
+        || (isSignedIn() && existing().instructorId == request.auth.uid)
+        || isAdmin()
+      );
+      allow list: if existing().status == 'published'
+        || (isSignedIn() && existing().instructorId == request.auth.uid)
+        || isAdmin();
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(courseId)
+        && isValidCourse(incoming())
+        && incoming().id == courseId
+        && (incoming().instructorId == request.auth.uid || isMainAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().status == 'pending_approval' || isMainAdmin());
+      allow update: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(courseId)
+        && isValidCourse(incoming())
+        && incoming().id == existing().id
+        && incoming().instructorId == existing().instructorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'priceKz', 'imageUrl', 'status', 'modules', 'updatedAt']))
+          || (
+            existing().instructorId == request.auth.uid
+            && (
+              (incoming().status in ['pending_approval', 'archived'] && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'priceKz', 'imageUrl', 'status', 'modules', 'updatedAt']))
+              || (incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'description', 'priceKz', 'imageUrl', 'modules', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(courseId)
+        && (isMainAdmin() || (isActiveAccount() && existing().instructorId == request.auth.uid));
+    }
+
+    match /books/{bookId} {
+      allow get: if isValidId(bookId) && (
+        existing().status == 'published'
+        || (isSignedIn() && existing().sellerId == request.auth.uid)
+        || isAdmin()
+      );
+      allow list: if existing().status == 'published'
+        || (isSignedIn() && existing().sellerId == request.auth.uid)
+        || isAdmin();
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(bookId)
+        && isValidBook(incoming())
+        && incoming().id == bookId
+        && (incoming().sellerId == request.auth.uid || isMainAdmin())
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(bookId)
+        && isValidBook(incoming())
+        && incoming().id == existing().id
+        && incoming().sellerId == existing().sellerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'status']))
+          || (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'status']))
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(bookId)
+        && (isMainAdmin() || (isActiveAccount() && existing().sellerId == request.auth.uid));
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        existing().buyerId == request.auth.uid
+        || existing().sellerId == request.auth.uid
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().buyerId == request.auth.uid
+        || existing().sellerId == request.auth.uid
+        || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().id == orderId
+        && incoming().buyerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          (
+            incoming().itemType == 'course'
+            && exists(/databases/$(database)/documents/courses/$(incoming().itemId))
+            && get(/databases/$(database)/documents/courses/$(incoming().itemId)).data.status == 'published'
+            && get(/databases/$(database)/documents/courses/$(incoming().itemId)).data.priceKz == incoming().grossAmountKz
+          )
+          || (
+            incoming().itemType == 'book'
+            && exists(/databases/$(database)/documents/books/$(incoming().itemId))
+            && get(/databases/$(database)/documents/books/$(incoming().itemId)).data.status == 'published'
+            && get(/databases/$(database)/documents/books/$(incoming().itemId)).data.priceKz == incoming().grossAmountKz
+          )
+        );
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /enrollments/{enrollmentId} {
+      allow get: if isValidId(enrollmentId) && isSignedIn() && (
+        existing().studentId == request.auth.uid
+        || existing().instructorId == request.auth.uid
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().studentId == request.auth.uid
+        || existing().instructorId == request.auth.uid
+        || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(enrollmentId)
+        && isValidEnrollment(incoming())
+        && incoming().id == enrollmentId
+        && incoming().studentId == request.auth.uid
+        && incoming().enrolledAt == request.time
+        && incoming().lastAccessedAt == request.time
+        && exists(/databases/$(database)/documents/courses/$(incoming().courseId));
+      allow update: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(enrollmentId)
+        && isValidEnrollment(incoming())
+        && incoming().id == existing().id
+        && incoming().studentId == existing().studentId
+        && incoming().instructorId == existing().instructorId
+        && incoming().courseId == existing().courseId
+        && incoming().enrolledAt == existing().enrolledAt
+        && incoming().lastAccessedAt == request.time
+        && existing().studentId == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['completedLessonIds', 'lastAccessedAt']);
+      allow delete: if false;
+    }
+
+    match /certificates/{certificateId} {
+      allow get: if isValidId(certificateId) && isSignedIn() && (
+        existing().studentId == request.auth.uid
+        || existing().instructorId == request.auth.uid
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().studentId == request.auth.uid
+        || existing().instructorId == request.auth.uid
+        || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(certificateId)
+        && isValidCertificate(incoming())
+        && incoming().id == certificateId
+        && incoming().issuedAt == request.time
+        && (
+          (
+            incoming().studentId == request.auth.uid
+            && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+          )
+          || (
+            isMainAdmin()
+            && exists(/databases/$(database)/documents/users/$(incoming().studentId))
+          )
+        );
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(certificateId);
+    }
+
+    match /warnings/{warningId} {
+      allow get: if isValidId(warningId) && isSignedIn() && (
+        existing().instructorId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().instructorId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(warningId)
+        && isValidWarning(incoming())
+        && incoming().id == warningId
+        && incoming().issuedById == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().instructorId))
+        && (isMainAdmin() || (isAdmin() && incoming().infractionLevel == 1 && incoming().penaltyAmountKz == 0));
+      allow update: if isVerifiedUser()
+        && isValidId(warningId)
+        && isValidWarning(incoming())
+        && incoming().id == existing().id
+        && incoming().instructorId == existing().instructorId
+        && incoming().createdAt == existing().createdAt
+        && existing().instructorId == request.auth.uid
+        && incoming().acknowledgedByInstructor == true
+        && incoming().acknowledgedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['acknowledgedByInstructor', 'acknowledgedAt']);
+      allow delete: if false;
+    }
+
+    match /payouts/{payoutId} {
+      allow get: if isValidId(payoutId) && isSignedIn() && (
+        existing().recipientId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().recipientId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(payoutId)
+        && isValidPayout(incoming())
+        && incoming().id == payoutId
+        && incoming().confirmedById == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().recipientId));
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(withdrawalId)
+        && isValidWithdrawal(incoming())
+        && incoming().id == withdrawalId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /messages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && (
+        existing().senderId == request.auth.uid
+        || existing().recipientId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        existing().senderId == request.auth.uid
+        || existing().recipientId == request.auth.uid
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(messageId)
+        && isValidMessage(incoming())
+        && incoming().id == messageId
+        && incoming().senderId == request.auth.uid
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/publicProfiles/$(incoming().recipientId));
+      allow update: if isVerifiedUser()
+        && isValidId(messageId)
+        && isValidMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().senderId == existing().senderId
+        && incoming().recipientId == existing().recipientId
+        && incoming().createdAt == existing().createdAt
+        && existing().recipientId == request.auth.uid
+        && incoming().read == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if false;
+    }
+
+    match /complaints/{complaintId} {
+      allow get: if isValidId(complaintId) && isSignedIn() && (
+        existing().reporterId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().reporterId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(complaintId)
+        && isValidComplaint(incoming())
+        && incoming().id == complaintId
+        && incoming().reporterId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isAdmin()
+        && isValidId(complaintId)
+        && isValidComplaint(incoming())
+        && existing().status != 'resolved'
+        && incoming().id == existing().id
+        && incoming().reporterId == existing().reporterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'resolvedByName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /adminRequests/{requestId} {
+      allow get: if isValidId(requestId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isAdmin()
+        && isValidId(requestId)
+        && isValidAdminRequest(incoming())
+        && incoming().id == requestId
+        && incoming().requestedById == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(requestId)
+        && isValidAdminRequest(incoming())
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().id == existing().id
+        && incoming().requestedById == existing().requestedById
+        && incoming().createdAt == existing().createdAt
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByName', 'reviewedAt']);
+      allow delete: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /fraudAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isMainAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isMainAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(attemptId)
+        && isValidFraudAttempt(incoming())
+        && incoming().id == attemptId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending_review'
+        && incoming().attemptCount >= 2
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(attemptId)
+        && isValidFraudAttempt(incoming())
+        && existing().status == 'pending_review'
+        && incoming().status in ['verified_released', 'confirmed_fraud']
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verificationNotes', 'reviewedByName', 'reviewedAt']);
+      allow delete: if false;
+    }
+
+    match /platformSettings/{settingId} {
+      allow get: if settingId == 'global';
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(settingId)
+        && settingId == 'global'
+        && isValidPlatformSettings(incoming())
+        && incoming().id == 'global'
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(settingId)
+        && settingId == 'global'
+        && isValidPlatformSettings(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'isNeutralized', 'neutralizedReason', 'neutralizedById',
+          'neutralizedByName', 'neutralizedAt', 'reactivatedByName',
+          'reactivatedAt', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}

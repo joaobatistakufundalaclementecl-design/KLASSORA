@@ -1,0 +1,6 @@
+{
+  "name": "KLASSORA",
+  "description": "KLASSORA (ILASORA) — Plataforma Digital de Formação Online, Cursos, Certificados e Venda de Livros em Kwanza.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

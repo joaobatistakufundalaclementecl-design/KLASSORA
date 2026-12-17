@@ -1,0 +1,2822 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  User as FirebaseUser,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import {
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  BOOTSTRAPPED_MAIN_ADMIN_EMAIL,
+  OperationType,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+} from '../firebase';
+import { INITIAL_PLATFORM_STATE, WITHDRAWAL_ADMIN_FEE_RATE } from '../data/seedData';
+import {
+  AdminChangeRequest,
+  AdminRequestType,
+  AuditLog,
+  Book,
+  BookStatus,
+  Certificate,
+  Complaint,
+  Course,
+  CourseModule,
+  CourseStatus,
+  Enrollment,
+  FraudAttempt,
+  FraudAttemptStatus,
+  InstructorWarning,
+  InternalMessage,
+  Lesson,
+  Order,
+  PayoutRecord,
+  PlatformSettings,
+  PlatformState,
+  User,
+  UserRole,
+  WithdrawalRecord,
+} from '../types';
+import {
+  generateId,
+  generateVerificationCode,
+  getCourseTotalLessons,
+  getCourseTotalMinutes,
+  getRoleLabel,
+} from '../utils/format';
+
+export interface CreatorFinancialSummary {
+  grossSalesKz: number;
+  platformCommissionKz: number;
+  netEarnedKz: number;
+  penaltiesKz: number;
+  paidOutKz: number;
+  withdrawnGrossKz: number;
+  availableBalanceKz: number;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+}
+
+interface PlatformContextValue {
+  state: PlatformState;
+  authReady: boolean;
+  firebaseUser: FirebaseUser | null;
+  currentUser: User | null;
+  needsOnboarding: boolean;
+  needsPasswordUnlock: boolean;
+  suspendedNotice: string | null;
+  isMainAdminBootstrapped: boolean;
+  signInWithGoogle: () => Promise<ActionResult>;
+  completeRegistration: (payload: {
+    name: string;
+    phone: string;
+    email?: string;
+    role: 'student' | 'instructor' | 'seller' | 'main_admin';
+    termsAccepted: boolean;
+    bio?: string;
+    secondPassword?: string;
+  }) => Promise<ActionResult>;
+  logout: () => Promise<void>;
+  updateProfile: (updates: { name: string; phone: string; bio: string }) => Promise<ActionResult>;
+  updateSecondPassword: (secondPassword: string, currentPin?: string) => Promise<ActionResult>;
+  verifySecondPassword: (pin: string) => Promise<boolean>;
+  verifyUserPasswordWithStrike: (
+    pin: string,
+    contextLabel: string
+  ) => Promise<{ ok: boolean; attemptsRemaining: number; suspended: boolean; message: string }>;
+  unlockSessionWithPassword: (
+    pin: string
+  ) => Promise<{ ok: boolean; attemptsRemaining: number; suspended: boolean; message: string }>;
+
+  // Courses & Lessons
+  createCourse: (payload: {
+    title: string;
+    category: string;
+    description: string;
+    priceKz: number;
+    imageUrl: string;
+    initialModuleTitle: string;
+    initialLesson: Omit<Lesson, 'id'>;
+  }) => Promise<ActionResult>;
+  updateCourse: (
+    courseId: string,
+    updates: Partial<Pick<Course, 'title' | 'category' | 'description' | 'priceKz' | 'imageUrl'>>
+  ) => Promise<ActionResult>;
+  setCourseStatus: (courseId: string, status: CourseStatus) => Promise<ActionResult>;
+  deleteCourse: (courseId: string, justification?: string) => Promise<ActionResult>;
+  addModuleToCourse: (courseId: string, title: string) => Promise<ActionResult>;
+  addLessonToModule: (
+    courseId: string,
+    moduleId: string,
+    lesson: Omit<Lesson, 'id'>
+  ) => Promise<ActionResult>;
+  deleteLessonFromModule: (
+    courseId: string,
+    moduleId: string,
+    lessonId: string
+  ) => Promise<ActionResult>;
+
+  // Books
+  createBook: (payload: {
+    title: string;
+    author: string;
+    category: string;
+    description: string;
+    priceKz: number;
+    format: Book['format'];
+    stock: number;
+    imageUrl: string;
+  }) => Promise<ActionResult>;
+  updateBook: (
+    bookId: string,
+    updates: Partial<
+      Pick<Book, 'title' | 'author' | 'category' | 'description' | 'priceKz' | 'format' | 'stock' | 'imageUrl'>
+    >
+  ) => Promise<ActionResult>;
+  setBookStatus: (bookId: string, status: BookStatus) => Promise<ActionResult>;
+  deleteBook: (bookId: string, justification?: string) => Promise<ActionResult>;
+
+  // Commerce & Learning
+  purchaseCourse: (
+    courseId: string,
+    paymentMethod: string,
+    paymentReference: string
+  ) => Promise<ActionResult>;
+  purchaseBook: (
+    bookId: string,
+    paymentMethod: string,
+    paymentReference: string
+  ) => Promise<ActionResult>;
+  toggleLessonComplete: (courseId: string, lessonId: string) => Promise<ActionResult>;
+  getEnrollment: (courseId: string, studentId?: string) => Enrollment | undefined;
+  isEnrolled: (courseId: string, studentId?: string) => boolean;
+  hasPurchasedBook: (bookId: string, buyerId?: string) => boolean;
+
+  // Financials & Discipline
+  getCreatorFinancials: (userId: string) => CreatorFinancialSummary;
+  issueWarning: (payload: {
+    instructorId: string;
+    infractionLevel: 1 | 2;
+    reason: string;
+    penaltyAmountKz: number;
+  }) => Promise<ActionResult>;
+  acknowledgeWarning: (warningId: string) => Promise<ActionResult>;
+  recordPayout: (payload: {
+    recipientId: string;
+    amountKz: number;
+    method: string;
+    reference: string;
+  }) => Promise<ActionResult>;
+  requestWithdrawal: (payload: {
+    amountKz: number;
+    method: WithdrawalRecord['method'];
+    destination: string;
+  }) => Promise<ActionResult & { withdrawal?: WithdrawalRecord }>;
+
+  // Admin Governance & Users
+  setUserAccountStatus: (
+    userId: string,
+    status: 'active' | 'suspended',
+    reason?: string
+  ) => Promise<ActionResult>;
+  setUserRole: (userId: string, role: UserRole) => Promise<ActionResult>;
+  issueAdminCertificate: (payload: {
+    recipientId: string;
+    studentName: string;
+    courseId?: string;
+    courseTitle: string;
+    instructorName: string;
+    totalHours: number;
+    verificationCode?: string;
+    sendNotificationMessage?: boolean;
+  }) => Promise<ActionResult & { certificateId?: string }>;
+  deleteCertificate: (certificateId: string) => Promise<ActionResult>;
+  resolveAdminChangeRequest: (
+    requestId: string,
+    decision: 'approved' | 'rejected'
+  ) => Promise<ActionResult>;
+  resolveFraudAttempt: (
+    attemptId: string,
+    decision: 'verified_released' | 'confirmed_fraud',
+    verificationNotes: string
+  ) => Promise<ActionResult>;
+  platformStatus: PlatformSettings;
+  setPlatformNeutralized: (neutralized: boolean, reason?: string) => Promise<ActionResult>;
+  seedInitialCatalog: () => Promise<ActionResult>;
+
+  // Messages & Complaints
+  sendMessage: (payload: {
+    recipientId: string;
+    subject: string;
+    body: string;
+  }) => Promise<ActionResult>;
+  markMessageRead: (messageId: string) => Promise<void>;
+  submitComplaint: (payload: {
+    targetType: Complaint['targetType'];
+    targetTitle: string;
+    description: string;
+  }) => Promise<ActionResult>;
+  updateComplaintStatus: (
+    complaintId: string,
+    status: Complaint['status'],
+    adminNotes?: string
+  ) => Promise<ActionResult>;
+}
+
+const PlatformContext = createContext<PlatformContextValue | null>(null);
+
+const EMPTY_STATE: PlatformState = {
+  users: [],
+  courses: [],
+  books: [],
+  orders: [],
+  enrollments: [],
+  certificates: [],
+  warnings: [],
+  payouts: [],
+  withdrawals: [],
+  messages: [],
+  complaints: [],
+  adminRequests: [],
+  auditLogs: [],
+  fraudAttempts: [],
+};
+
+function toIso(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function clampStr(val: string | undefined, max: number): string {
+  const s = (val || '').trim();
+  return s.length > max ? s.slice(0, max) : s;
+}
+
+function mergeById<T extends { id: string }>(...lists: T[][]): T[] {
+  const map = new Map<string, T>();
+  for (const list of lists) {
+    for (const item of list) {
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values());
+}
+
+export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [userDocChecked, setUserDocChecked] = useState(false);
+  const [suspendedNotice, setSuspendedNotice] = useState<string | null>(null);
+  const [sessionPwdUnlocked, setSessionPwdUnlocked] = useState(false);
+
+  // Cloud state slices
+  const [publicCourses, setPublicCourses] = useState<Course[]>([]);
+  const [myCourses, setMyCourses] = useState<Course[]>([]);
+  const [publicBooks, setPublicBooks] = useState<Book[]>([]);
+  const [myBooks, setMyBooks] = useState<Book[]>([]);
+  const [publicDirectory, setPublicDirectory] = useState<User[]>([]);
+  const [adminUsers, setAdminUsers] = useState<User[]>([]);
+  const [buyerOrders, setBuyerOrders] = useState<Order[]>([]);
+  const [sellerOrders, setSellerOrders] = useState<Order[]>([]);
+  const [studentEnrollments, setStudentEnrollments] = useState<Enrollment[]>([]);
+  const [instructorEnrollments, setInstructorEnrollments] = useState<Enrollment[]>([]);
+  const [studentCertificates, setStudentCertificates] = useState<Certificate[]>([]);
+  const [instructorCertificates, setInstructorCertificates] = useState<Certificate[]>([]);
+  const [warnings, setWarnings] = useState<InstructorWarning[]>([]);
+  const [payouts, setPayouts] = useState<PayoutRecord[]>([]);
+  const [withdrawals, setWithdrawals] = useState<WithdrawalRecord[]>([]);
+  const [sentMessages, setSentMessages] = useState<InternalMessage[]>([]);
+  const [receivedMessages, setReceivedMessages] = useState<InternalMessage[]>([]);
+  const [complaints, setComplaints] = useState<Complaint[]>([]);
+  const [adminRequests, setAdminRequests] = useState<AdminChangeRequest[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [fraudAttempts, setFraudAttempts] = useState<FraudAttempt[]>([]);
+  const [platformStatus, setPlatformStatus] = useState<PlatformSettings>({
+    id: 'global',
+    isNeutralized: false,
+    updatedAt: '',
+  });
+
+  // 1. Auth Listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setCurrentUser(null);
+        setUserDocChecked(true);
+      } else {
+        setUserDocChecked(false);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // 2. Public Published Catalog Listeners (Courses & Books)
+  useEffect(() => {
+    const qCourses = query(collection(db, 'courses'), where('status', '==', 'published'));
+    const unsubCourses = onSnapshot(
+      qCourses,
+      (snap) => {
+        const items: Course[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            ...(data as Course),
+            id: d.id,
+            createdAt: toIso(data.createdAt),
+            updatedAt: toIso(data.updatedAt),
+          };
+        });
+        setPublicCourses(items);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'courses')
+    );
+
+    const qBooks = query(collection(db, 'books'), where('status', '==', 'published'));
+    const unsubBooks = onSnapshot(
+      qBooks,
+      (snap) => {
+        const items: Book[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            ...(data as Book),
+            id: d.id,
+            createdAt: toIso(data.createdAt),
+          };
+        });
+        setPublicBooks(items);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'books')
+    );
+
+    const unsubPlatformSettings = onSnapshot(
+      doc(db, 'platformSettings', 'global'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setPlatformStatus({
+            id: snap.id,
+            isNeutralized: Boolean(data.isNeutralized),
+            neutralizedReason: data.neutralizedReason ? String(data.neutralizedReason) : undefined,
+            neutralizedById: data.neutralizedById ? String(data.neutralizedById) : undefined,
+            neutralizedByName: data.neutralizedByName ? String(data.neutralizedByName) : undefined,
+            neutralizedAt: data.neutralizedAt ? toIso(data.neutralizedAt) : undefined,
+            reactivatedByName: data.reactivatedByName ? String(data.reactivatedByName) : undefined,
+            reactivatedAt: data.reactivatedAt ? toIso(data.reactivatedAt) : undefined,
+            updatedAt: toIso(data.updatedAt),
+          });
+        } else {
+          setPlatformStatus({
+            id: 'global',
+            isNeutralized: false,
+            updatedAt: '',
+          });
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'platformSettings/global')
+    );
+
+    return () => {
+      unsubCourses();
+      unsubBooks();
+      unsubPlatformSettings();
+    };
+  }, []);
+
+  // 3. Current User Profile Listener
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    const userRef = doc(db, 'users', firebaseUser.uid);
+    const unsub = onSnapshot(
+      userRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          const u: User = {
+            id: snap.id,
+            name: String(data.name || ''),
+            email: String(data.email || ''),
+            phone: String(data.phone || ''),
+            secondPassword: data.secondPassword ? String(data.secondPassword) : undefined,
+            role: data.role as UserRole,
+            status: data.status as User['status'],
+            suspensionReason: data.suspensionReason ? String(data.suspensionReason) : undefined,
+            bio: data.bio ? String(data.bio) : undefined,
+            termsAccepted: Boolean(data.termsAccepted),
+            termsAcceptedAt: toIso(data.termsAcceptedAt),
+            createdAt: toIso(data.createdAt),
+            updatedAt: toIso(data.updatedAt),
+          };
+          if (u.status === 'suspended') {
+            setSuspendedNotice(
+              `A sua conta está suspensa pela administração. Motivo: ${
+                u.suspensionReason || 'Violação dos termos da plataforma.'
+              }`
+            );
+            setSessionPwdUnlocked(false);
+            setCurrentUser(null);
+          } else {
+            setSuspendedNotice(null);
+            let unlocked = true;
+            if (u.role !== 'main_admin' && u.secondPassword) {
+              try {
+                unlocked = window.sessionStorage.getItem(`klassora_pwd_unlocked_${u.id}`) === '1';
+              } catch {
+                unlocked = false;
+              }
+            }
+            setSessionPwdUnlocked(unlocked);
+            setCurrentUser(u);
+          }
+        } else {
+          setSessionPwdUnlocked(false);
+          setCurrentUser(null);
+        }
+        setUserDocChecked(true);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`)
+    );
+    return () => unsub();
+  }, [authReady, firebaseUser]);
+
+  // 4. Role-Scoped Authenticated Firestore Listeners
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !currentUser) {
+      setMyCourses([]);
+      setMyBooks([]);
+      setPublicDirectory([]);
+      setAdminUsers([]);
+      setBuyerOrders([]);
+      setSellerOrders([]);
+      setStudentEnrollments([]);
+      setInstructorEnrollments([]);
+      setStudentCertificates([]);
+      setInstructorCertificates([]);
+      setWarnings([]);
+      setPayouts([]);
+      setWithdrawals([]);
+      setSentMessages([]);
+      setReceivedMessages([]);
+      setComplaints([]);
+      setAdminRequests([]);
+      setAuditLogs([]);
+      setFraudAttempts([]);
+      return;
+    }
+
+    const uid = currentUser.id;
+    const isAdmin = currentUser.role === 'main_admin' || currentUser.role === 'aux_admin';
+    const isCreator = currentUser.role === 'instructor' || currentUser.role === 'seller';
+    const unsubs: (() => void)[] = [];
+
+    // Public Directory (active profiles without PII, or all if admin)
+    const dirQuery = isAdmin
+      ? query(collection(db, 'publicProfiles'))
+      : query(collection(db, 'publicProfiles'), where('status', '==', 'active'));
+    unsubs.push(
+      onSnapshot(
+        dirQuery,
+        (snap) => {
+          setPublicDirectory(
+            snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                name: String(data.name || ''),
+                email: '',
+                phone: '',
+                role: data.role as UserRole,
+                status: data.status as User['status'],
+                bio: data.bio ? String(data.bio) : undefined,
+                termsAccepted: true,
+                termsAcceptedAt: toIso(data.createdAt),
+                createdAt: toIso(data.createdAt),
+              };
+            })
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'publicProfiles')
+      )
+    );
+
+    // Messages (Inbox & Sent)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'messages'), where('recipientId', '==', uid)),
+        (snap) =>
+          setReceivedMessages(
+            snap.docs.map((d) => ({ ...(d.data() as InternalMessage), id: d.id, createdAt: toIso(d.data().createdAt) }))
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'messages'), where('senderId', '==', uid)),
+        (snap) =>
+          setSentMessages(
+            snap.docs.map((d) => ({ ...(d.data() as InternalMessage), id: d.id, createdAt: toIso(d.data().createdAt) }))
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
+      )
+    );
+
+    // Buyer Orders, Student Enrollments, Student Certificates
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'orders'), where('buyerId', '==', uid)),
+        (snap) =>
+          setBuyerOrders(
+            snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id, createdAt: toIso(d.data().createdAt) }))
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'enrollments'), where('studentId', '==', uid)),
+        (snap) =>
+          setStudentEnrollments(
+            snap.docs.map((d) => ({
+              ...(d.data() as Enrollment),
+              id: d.id,
+              enrolledAt: toIso(d.data().enrolledAt),
+              lastAccessedAt: toIso(d.data().lastAccessedAt),
+            }))
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'certificates'), where('studentId', '==', uid)),
+        (snap) =>
+          setStudentCertificates(
+            snap.docs.map((d) => ({ ...(d.data() as Certificate), id: d.id, issuedAt: toIso(d.data().issuedAt) }))
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
+      )
+    );
+
+    if (isAdmin) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'users'),
+          (snap) =>
+            setAdminUsers(
+              snap.docs.map((d) => ({
+                ...(d.data() as User),
+                id: d.id,
+                termsAcceptedAt: toIso(d.data().termsAcceptedAt),
+                createdAt: toIso(d.data().createdAt),
+                updatedAt: toIso(d.data().updatedAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+        ),
+        onSnapshot(
+          collection(db, 'courses'),
+          (snap) =>
+            setMyCourses(
+              snap.docs.map((d) => ({
+                ...(d.data() as Course),
+                id: d.id,
+                createdAt: toIso(d.data().createdAt),
+                updatedAt: toIso(d.data().updatedAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'courses')
+        ),
+        onSnapshot(
+          collection(db, 'books'),
+          (snap) =>
+            setMyBooks(
+              snap.docs.map((d) => ({ ...(d.data() as Book), id: d.id, createdAt: toIso(d.data().createdAt) }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'books')
+        ),
+        onSnapshot(
+          collection(db, 'orders'),
+          (snap) =>
+            setSellerOrders(
+              snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id, createdAt: toIso(d.data().createdAt) }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+        ),
+        onSnapshot(
+          collection(db, 'enrollments'),
+          (snap) =>
+            setInstructorEnrollments(
+              snap.docs.map((d) => ({
+                ...(d.data() as Enrollment),
+                id: d.id,
+                enrolledAt: toIso(d.data().enrolledAt),
+                lastAccessedAt: toIso(d.data().lastAccessedAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+        ),
+        onSnapshot(
+          collection(db, 'certificates'),
+          (snap) =>
+            setInstructorCertificates(
+              snap.docs.map((d) => ({ ...(d.data() as Certificate), id: d.id, issuedAt: toIso(d.data().issuedAt) }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
+        ),
+        onSnapshot(
+          collection(db, 'warnings'),
+          (snap) =>
+            setWarnings(
+              snap.docs.map((d) => ({
+                ...(d.data() as InstructorWarning),
+                id: d.id,
+                acknowledgedAt: d.data().acknowledgedAt ? toIso(d.data().acknowledgedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'warnings')
+        ),
+        onSnapshot(
+          collection(db, 'payouts'),
+          (snap) =>
+            setPayouts(
+              snap.docs.map((d) => ({ ...(d.data() as PayoutRecord), id: d.id, createdAt: toIso(d.data().createdAt) }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payouts')
+        ),
+        onSnapshot(
+          collection(db, 'withdrawals'),
+          (snap) =>
+            setWithdrawals(
+              snap.docs.map((d) => ({
+                ...(d.data() as WithdrawalRecord),
+                id: d.id,
+                createdAt: toIso(d.data().createdAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawals')
+        ),
+        onSnapshot(
+          collection(db, 'complaints'),
+          (snap) =>
+            setComplaints(
+              snap.docs.map((d) => ({
+                ...(d.data() as Complaint),
+                id: d.id,
+                createdAt: toIso(d.data().createdAt),
+                updatedAt: toIso(d.data().updatedAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'complaints')
+        ),
+        onSnapshot(
+          collection(db, 'adminRequests'),
+          (snap) =>
+            setAdminRequests(
+              snap.docs.map((d) => ({
+                ...(d.data() as AdminChangeRequest),
+                id: d.id,
+                reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'adminRequests')
+        ),
+        onSnapshot(
+          collection(db, 'auditLogs'),
+          (snap) =>
+            setAuditLogs(
+              snap.docs
+                .map((d) => ({ ...(d.data() as AuditLog), id: d.id, createdAt: toIso(d.data().createdAt) }))
+                .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
+        )
+      );
+      if (currentUser.role === 'main_admin') {
+        unsubs.push(
+          onSnapshot(
+            collection(db, 'fraudAttempts'),
+            (snap) =>
+              setFraudAttempts(
+                snap.docs
+                  .map((d) => ({
+                    ...(d.data() as FraudAttempt),
+                    id: d.id,
+                    reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                    createdAt: toIso(d.data().createdAt),
+                  }))
+                  .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+              ),
+            (err) => handleFirestoreError(err, OperationType.LIST, 'fraudAttempts')
+          )
+        );
+      } else {
+        setFraudAttempts([]);
+      }
+    } else {
+      // Non-admin complaints (own only) & personal withdrawals/orders/payouts
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'complaints'), where('reporterId', '==', uid)),
+          (snap) =>
+            setComplaints(
+              snap.docs.map((d) => ({
+                ...(d.data() as Complaint),
+                id: d.id,
+                createdAt: toIso(d.data().createdAt),
+                updatedAt: toIso(d.data().updatedAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'complaints')
+        ),
+        onSnapshot(
+          query(collection(db, 'withdrawals'), where('userId', '==', uid)),
+          (snap) =>
+            setWithdrawals(
+              snap.docs.map((d) => ({
+                ...(d.data() as WithdrawalRecord),
+                id: d.id,
+                createdAt: toIso(d.data().createdAt),
+              }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawals')
+        ),
+        onSnapshot(
+          query(collection(db, 'orders'), where('sellerId', '==', uid)),
+          (snap) =>
+            setSellerOrders(
+              snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id, createdAt: toIso(d.data().createdAt) }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+        ),
+        onSnapshot(
+          query(collection(db, 'payouts'), where('recipientId', '==', uid)),
+          (snap) =>
+            setPayouts(
+              snap.docs.map((d) => ({ ...(d.data() as PayoutRecord), id: d.id, createdAt: toIso(d.data().createdAt) }))
+            ),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payouts')
+        )
+      );
+
+      if (isCreator) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'courses'), where('instructorId', '==', uid)),
+            (snap) =>
+              setMyCourses(
+                snap.docs.map((d) => ({
+                  ...(d.data() as Course),
+                  id: d.id,
+                  createdAt: toIso(d.data().createdAt),
+                  updatedAt: toIso(d.data().updatedAt),
+                }))
+              ),
+            (err) => handleFirestoreError(err, OperationType.LIST, 'courses')
+          ),
+          onSnapshot(
+            query(collection(db, 'books'), where('sellerId', '==', uid)),
+            (snap) =>
+              setMyBooks(
+                snap.docs.map((d) => ({ ...(d.data() as Book), id: d.id, createdAt: toIso(d.data().createdAt) }))
+              ),
+            (err) => handleFirestoreError(err, OperationType.LIST, 'books')
+          ),
+          onSnapshot(
+            query(collection(db, 'enrollments'), where('instructorId', '==', uid)),
+            (snap) =>
+              setInstructorEnrollments(
+                snap.docs.map((d) => ({
+                  ...(d.data() as Enrollment),
+                  id: d.id,
+                  enrolledAt: toIso(d.data().enrolledAt),
+                  lastAccessedAt: toIso(d.data().lastAccessedAt),
+                }))
+              ),
+            (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+          ),
+          onSnapshot(
+            query(collection(db, 'certificates'), where('instructorId', '==', uid)),
+            (snap) =>
+              setInstructorCertificates(
+                snap.docs.map((d) => ({ ...(d.data() as Certificate), id: d.id, issuedAt: toIso(d.data().issuedAt) }))
+              ),
+            (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
+          ),
+          onSnapshot(
+            query(collection(db, 'warnings'), where('instructorId', '==', uid)),
+            (snap) =>
+              setWarnings(
+                snap.docs.map((d) => ({
+                  ...(d.data() as InstructorWarning),
+                  id: d.id,
+                  acknowledgedAt: d.data().acknowledgedAt ? toIso(d.data().acknowledgedAt) : undefined,
+                  createdAt: toIso(d.data().createdAt),
+                }))
+              ),
+            (err) => handleFirestoreError(err, OperationType.LIST, 'warnings')
+          )
+        );
+      }
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authReady, firebaseUser, currentUser]);
+
+  // Combined reactive state
+  const state: PlatformState = {
+    users:
+      adminUsers.length > 0
+        ? adminUsers
+        : mergeById(currentUser ? [currentUser] : [], publicDirectory),
+    courses: mergeById(publicCourses, myCourses).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    ),
+    books: mergeById(publicBooks, myBooks).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    orders: mergeById(buyerOrders, sellerOrders).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    ),
+    enrollments: mergeById(studentEnrollments, instructorEnrollments),
+    certificates: mergeById(studentCertificates, instructorCertificates),
+    warnings: warnings.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    payouts: payouts.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    withdrawals: withdrawals.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    messages: mergeById(receivedMessages, sentMessages).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    ),
+    complaints: complaints.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    adminRequests: adminRequests.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    auditLogs: auditLogs.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    fraudAttempts: fraudAttempts.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+  };
+
+  const isMainAdminBootstrapped =
+    Boolean(firebaseUser?.emailVerified) &&
+    firebaseUser?.email?.toLowerCase() === BOOTSTRAPPED_MAIN_ADMIN_EMAIL.toLowerCase();
+  const needsOnboarding =
+    authReady &&
+    Boolean(firebaseUser) &&
+    userDocChecked &&
+    !currentUser &&
+    !suspendedNotice;
+  const needsPasswordUnlock =
+    authReady &&
+    Boolean(currentUser) &&
+    currentUser?.role !== 'main_admin' &&
+    Boolean(currentUser?.secondPassword) &&
+    !sessionPwdUnlocked &&
+    !suspendedNotice;
+
+  const writeAuditLog = useCallback(async (actor: User, action: string, details: string) => {
+    const id = generateId('LOG');
+    const path = `auditLogs/${id}`;
+    try {
+      await setDoc(doc(db, 'auditLogs', id), {
+        id,
+        actorId: actor.id,
+        actorName: clampStr(actor.name, 120),
+        actorRole: actor.role,
+        action: clampStr(action, 120),
+        details: clampStr(details, 1000),
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  }, []);
+
+  const seedInitialCatalog = useCallback(async (): Promise<ActionResult> => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode publicar o catálogo inicial.' };
+    }
+    try {
+      const existingCourses = await getDocs(collection(db, 'courses'));
+      const existingBooks = await getDocs(collection(db, 'books'));
+      if (!existingCourses.empty || !existingBooks.empty) {
+        return { ok: true, message: 'O catálogo na nuvem já possui registos ativos.' };
+      }
+
+      const batch = writeBatch(db);
+      for (const c of INITIAL_PLATFORM_STATE.courses) {
+        const ref = doc(db, 'courses', c.id);
+        batch.set(ref, {
+          ...c,
+          instructorId: currentUser.id,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      for (const b of INITIAL_PLATFORM_STATE.books) {
+        const ref = doc(db, 'books', b.id);
+        batch.set(ref, {
+          ...b,
+          sellerId: currentUser.id,
+          createdAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      await writeAuditLog(
+        currentUser,
+        'Catálogo Inicial Publicado',
+        'Cursos e livros iniciais publicados na base de dados na nuvem KLASSORA.'
+      );
+      return { ok: true, message: 'Catálogo inicial publicado na nuvem com sucesso!' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'courses');
+    }
+  }, [currentUser, writeAuditLog]);
+
+  const signInWithGoogle = async (): Promise<ActionResult> => {
+    try {
+      setSuspendedNotice(null);
+      await signInWithPopup(auth, googleProvider);
+      return { ok: true, message: 'Autenticação Google concluída.' };
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return {
+          ok: false,
+          message: 'A janela de autenticação Google foi fechada antes de concluir. Clique novamente para entrar.',
+        };
+      }
+      if (code === 'auth/popup-blocked') {
+        return {
+          ok: false,
+          message: 'O navegador bloqueou a janela de login Google. Permita pop-ups para este site e tente novamente.',
+        };
+      }
+      const msg = err instanceof Error ? err.message : 'Erro ao iniciar sessão com Google.';
+      return { ok: false, message: msg };
+    }
+  };
+
+  const completeRegistration: PlatformContextValue['completeRegistration'] = async (payload) => {
+    if (!firebaseUser) return { ok: false, message: 'Inicie sessão com Google primeiro.' };
+    if (!payload.termsAccepted) {
+      return {
+        ok: false,
+        message: 'Não é possível concluir o registo sem concordar com as regras e termos da KLASSORA.',
+      };
+    }
+
+    const uid = firebaseUser.uid;
+    const assignedRole: UserRole = isMainAdminBootstrapped
+      ? 'main_admin'
+      : payload.role === 'main_admin'
+      ? 'student'
+      : payload.role;
+
+    const cleanName = clampStr(payload.name || firebaseUser.displayName || 'Utilizador KLASSORA', 120);
+    const cleanPhone = clampStr(firebaseUser.phoneNumber || payload.phone || '+244 900 000 000', 40);
+    const cleanBio = clampStr(payload.bio, 600);
+    const cleanEmail = clampStr(firebaseUser.email || payload.email || '', 160);
+    const cleanSecondPwd = clampStr(payload.secondPassword, 64);
+
+    if (cleanSecondPwd && cleanSecondPwd.length < 4) {
+      return { ok: false, message: 'A palavra-passe de proteção deve ter pelo menos 4 caracteres.' };
+    }
+
+    try {
+      const batch = writeBatch(db);
+      const userData: Record<string, unknown> = {
+        id: uid,
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        role: assignedRole,
+        status: 'active',
+        termsAccepted: true,
+        termsAcceptedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanBio) userData.bio = cleanBio;
+      if (cleanSecondPwd) {
+        userData.secondPassword = await hashSecondPassword(cleanSecondPwd, uid);
+        try {
+          window.sessionStorage.setItem(`klassora_pwd_unlocked_${uid}`, '1');
+        } catch {
+          // ignore storage errors
+        }
+        setSessionPwdUnlocked(true);
+      }
+
+      const pubData: Record<string, unknown> = {
+        id: uid,
+        name: cleanName,
+        role: assignedRole,
+        status: 'active',
+        createdAt: serverTimestamp(),
+      };
+      if (cleanBio) pubData.bio = cleanBio;
+
+      batch.set(doc(db, 'users', uid), userData);
+      batch.set(doc(db, 'publicProfiles', uid), pubData);
+      await batch.commit();
+
+      const tempUser: User = {
+        id: uid,
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        role: assignedRole,
+        status: 'active',
+        bio: cleanBio,
+        termsAccepted: true,
+        termsAcceptedAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+      };
+      await writeAuditLog(
+        tempUser,
+        'Novo Registo na Nuvem',
+        `Conta criada como ${getRoleLabel(assignedRole)} (${cleanEmail || cleanPhone}) com aceitação dos termos.`
+      );
+
+      // Auto-seed starter catalog when the Principal Admin initializes the empty database
+      if (assignedRole === 'main_admin') {
+        const existingCourses = await getDocs(collection(db, 'courses'));
+        if (existingCourses.empty) {
+          const seedBatch = writeBatch(db);
+          for (const c of INITIAL_PLATFORM_STATE.courses) {
+            seedBatch.set(doc(db, 'courses', c.id), {
+              ...c,
+              instructorId: uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          for (const b of INITIAL_PLATFORM_STATE.books) {
+            seedBatch.set(doc(db, 'books', b.id), {
+              ...b,
+              sellerId: uid,
+              createdAt: serverTimestamp(),
+            });
+          }
+          await seedBatch.commit();
+        }
+      }
+
+      return { ok: true, message: 'Registo concluído com sucesso na nuvem KLASSORA!' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+    }
+  };
+
+  const logout = async () => {
+    if (currentUser) {
+      try {
+        window.sessionStorage.removeItem(`klassora_pwd_unlocked_${currentUser.id}`);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    setSessionPwdUnlocked(false);
+    setSuspendedNotice(null);
+    await signOut(auth);
+  };
+
+  const updateProfile: PlatformContextValue['updateProfile'] = async (updates) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão primeiro.' };
+    const cleanName = clampStr(updates.name, 120) || currentUser.name;
+    const cleanPhone = clampStr(updates.phone, 40);
+    const cleanBio = clampStr(updates.bio, 600);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', currentUser.id), {
+        name: cleanName,
+        phone: cleanPhone,
+        bio: cleanBio,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'publicProfiles', currentUser.id), {
+        name: cleanName,
+        bio: cleanBio,
+      });
+      await batch.commit();
+      await writeAuditLog(currentUser, 'Perfil Atualizado', 'Dados pessoais atualizados.');
+      return { ok: true, message: 'Dados pessoais guardados com sucesso.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`);
+    }
+  };
+
+  const hashSecondPassword = async (pin: string, uid: string): Promise<string> => {
+    const cleanPin = pin.trim();
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const data = new TextEncoder().encode(`${cleanPin}:KLASSORA:${uid}`);
+      const digest = await crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+    return clampStr(cleanPin, 64);
+  };
+
+  const verifySecondPassword: PlatformContextValue['verifySecondPassword'] = async (pin) => {
+    if (!currentUser) return false;
+    const stored = currentUser.secondPassword;
+    if (!stored) return true;
+    const cleanPin = pin.trim();
+    if (!cleanPin) return false;
+    if (/^[0-9a-f]{64}$/.test(stored)) {
+      const computed = await hashSecondPassword(cleanPin, currentUser.id);
+      return computed === stored;
+    }
+    return cleanPin === stored;
+  };
+
+  const updateSecondPassword: PlatformContextValue['updateSecondPassword'] = async (
+    secondPassword,
+    currentPin
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão primeiro.' };
+    const clean = clampStr(secondPassword.trim(), 64);
+    if (clean.length < 4) {
+      return { ok: false, message: 'A segunda palavra-passe deve ter pelo menos 4 caracteres.' };
+    }
+    if (currentUser.secondPassword && currentPin !== undefined) {
+      const validCurrent = await verifySecondPassword(currentPin);
+      if (!validCurrent) {
+        return { ok: false, message: 'A segunda palavra-passe atual está incorreta.' };
+      }
+    }
+    try {
+      const hashed = await hashSecondPassword(clean, currentUser.id);
+      await updateDoc(doc(db, 'users', currentUser.id), {
+        secondPassword: hashed,
+        updatedAt: serverTimestamp(),
+      });
+      try {
+        window.sessionStorage.setItem(`klassora_pwd_unlocked_${currentUser.id}`, '1');
+        window.localStorage.removeItem(`klassora_pwd_strikes_${currentUser.id}`);
+      } catch {
+        // ignore storage errors
+      }
+      setSessionPwdUnlocked(true);
+      await writeAuditLog(
+        currentUser,
+        'Segurança da Conta Atualizada',
+        'Segunda palavra-passe de confirmação configurada na conta.'
+      );
+      return { ok: true, message: 'Palavra-passe de segurança guardada com sucesso.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`);
+    }
+  };
+
+  const verifyUserPasswordWithStrike: PlatformContextValue['verifyUserPasswordWithStrike'] = async (
+    pin,
+    contextLabel
+  ) => {
+    if (!currentUser) {
+      return {
+        ok: false,
+        attemptsRemaining: 0,
+        suspended: false,
+        message: 'Inicie sessão primeiro.',
+      };
+    }
+
+    const strikeKey = `klassora_pwd_strikes_${currentUser.id}`;
+    const valid = await verifySecondPassword(pin);
+    if (valid) {
+      try {
+        window.localStorage.removeItem(strikeKey);
+      } catch {
+        // ignore storage errors
+      }
+      return {
+        ok: true,
+        attemptsRemaining: 2,
+        suspended: false,
+        message: 'Palavra-passe confirmada com sucesso.',
+      };
+    }
+
+    let currentStrikes = 0;
+    try {
+      currentStrikes = Number(window.localStorage.getItem(strikeKey) || '0') || 0;
+    } catch {
+      currentStrikes = 0;
+    }
+    const nextStrikes = currentStrikes + 1;
+
+    if (currentUser.role === 'main_admin') {
+      return {
+        ok: false,
+        attemptsRemaining: 1,
+        suspended: false,
+        message: '2.ª palavra-passe incorreta. Tente novamente.',
+      };
+    }
+
+    if (nextStrikes < 2) {
+      try {
+        window.localStorage.setItem(strikeKey, String(nextStrikes));
+      } catch {
+        // ignore storage errors
+      }
+      return {
+        ok: false,
+        attemptsRemaining: 1,
+        suspended: false,
+        message:
+          'Palavra-passe incorreta (1.ª tentativa). Atenção: se errar mais 1 vez, a conta será suspensa automaticamente por tentativa de golpe.',
+      };
+    }
+
+    // 2nd consecutive failure -> automatic suspension + FraudAttempt record
+    try {
+      window.localStorage.removeItem(strikeKey);
+      window.sessionStorage.removeItem(`klassora_pwd_unlocked_${currentUser.id}`);
+    } catch {
+      // ignore storage errors
+    }
+
+    const reasonText =
+      'Suspensão automática por tentativa de golpe: 2 erros consecutivos na palavra-passe.';
+    const attemptId = generateId('FRD');
+    const logId = generateId('LOG');
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', currentUser.id), {
+        status: 'suspended',
+        suspensionReason: reasonText,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'publicProfiles', currentUser.id), {
+        status: 'suspended',
+      });
+      batch.set(doc(db, 'fraudAttempts', attemptId), {
+        id: attemptId,
+        userId: currentUser.id,
+        userName: clampStr(currentUser.name || 'Utilizador KLASSORA', 120),
+        userEmail: clampStr(currentUser.email, 160),
+        userPhone: clampStr(currentUser.phone || '+244', 40),
+        userRole: currentUser.role,
+        attemptCount: 2,
+        context: clampStr(contextLabel || 'Erro consecutivo na palavra-passe (2/2)', 300),
+        status: 'pending_review' as FraudAttemptStatus,
+        createdAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'auditLogs', logId), {
+        id: logId,
+        actorId: currentUser.id,
+        actorName: clampStr(currentUser.name || 'Utilizador KLASSORA', 120),
+        actorRole: currentUser.role,
+        action: 'Tentativa de Golpe Detetada',
+        details: clampStr(
+          `Conta suspensa automaticamente após 2 erros consecutivos na palavra-passe (${contextLabel}).`,
+          1000
+        ),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      setSessionPwdUnlocked(false);
+      setSuspendedNotice(
+        `A sua conta está suspensa pela administração. Motivo: ${reasonText}`
+      );
+      setCurrentUser(null);
+      return {
+        ok: false,
+        attemptsRemaining: 0,
+        suspended: true,
+        message:
+          'Conta suspensa automaticamente após 2 erros na palavra-passe. O Administrador Principal irá comprovar a titularidade antes de liberar a conta.',
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `fraudAttempts/${attemptId}`);
+    }
+  };
+
+  const unlockSessionWithPassword: PlatformContextValue['unlockSessionWithPassword'] = async (
+    pin
+  ) => {
+    if (!currentUser) {
+      return { ok: false, attemptsRemaining: 0, suspended: false, message: 'Inicie sessão primeiro.' };
+    }
+    const res = await verifyUserPasswordWithStrike(pin, 'Verificação de palavra-passe ao entrar na conta');
+    if (res.ok) {
+      try {
+        window.sessionStorage.setItem(`klassora_pwd_unlocked_${currentUser.id}`, '1');
+      } catch {
+        // ignore storage errors
+      }
+      setSessionPwdUnlocked(true);
+    }
+    return res;
+  };
+
+  const createCourse: PlatformContextValue['createCourse'] = async (payload) => {
+    if (!currentUser || !['instructor', 'main_admin', 'aux_admin'].includes(currentUser.role)) {
+      return { ok: false, message: 'Apenas formadores ou administradores podem criar cursos.' };
+    }
+    const id = generateId('CRS');
+    const initialStatus: CourseStatus =
+      currentUser.role === 'main_admin' ? 'published' : 'pending_approval';
+    const modules: CourseModule[] = [
+      {
+        id: generateId('MOD'),
+        title: clampStr(payload.initialModuleTitle, 140) || 'Módulo 1: Introdução',
+        lessons: [
+          {
+            id: generateId('LES'),
+            title: clampStr(payload.initialLesson.title, 140) || 'Aula 1',
+            durationMinutes: Math.max(1, payload.initialLesson.durationMinutes || 15),
+            videoUrl: clampStr(payload.initialLesson.videoUrl, 500) || 'builtin://custom-01',
+            materialSummary: clampStr(payload.initialLesson.materialSummary, 600),
+          },
+        ],
+      },
+    ];
+    try {
+      await setDoc(doc(db, 'courses', id), {
+        id,
+        title: clampStr(payload.title, 160),
+        category: clampStr(payload.category, 80),
+        description: clampStr(payload.description, 2000),
+        priceKz: Math.max(0, Math.round(payload.priceKz)),
+        imageUrl: clampStr(payload.imageUrl, 450000),
+        instructorId: currentUser.id,
+        instructorName: clampStr(currentUser.name, 120),
+        status: initialStatus,
+        modules,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Curso Criado',
+        `Curso "${payload.title}" criado (${
+          initialStatus === 'published' ? 'Publicado' : 'Aguarda aprovação administrativa'
+        }).`
+      );
+      return {
+        ok: true,
+        message:
+          initialStatus === 'published'
+            ? 'Curso publicado na nuvem!'
+            : 'Curso submetido para aprovação da administração.',
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `courses/${id}`);
+    }
+  };
+
+  const updateCourse: PlatformContextValue['updateCourse'] = async (courseId, updates) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.courses.find((c) => c.id === courseId);
+    if (!target) return { ok: false, message: 'Curso não encontrado.' };
+    try {
+      const cleanUpdates: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (updates.title !== undefined) cleanUpdates.title = clampStr(updates.title, 160);
+      if (updates.category !== undefined) cleanUpdates.category = clampStr(updates.category, 80);
+      if (updates.description !== undefined)
+        cleanUpdates.description = clampStr(updates.description, 2000);
+      if (updates.priceKz !== undefined)
+        cleanUpdates.priceKz = Math.max(0, Math.round(updates.priceKz));
+      if (updates.imageUrl !== undefined) cleanUpdates.imageUrl = clampStr(updates.imageUrl, 450000);
+
+      await updateDoc(doc(db, 'courses', courseId), cleanUpdates);
+      await writeAuditLog(currentUser, 'Curso Editado', `Curso "${target.title}" atualizado.`);
+      return { ok: true, message: 'Curso atualizado com sucesso.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+    }
+  };
+
+  const setCourseStatus: PlatformContextValue['setCourseStatus'] = async (courseId, status) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.courses.find((c) => c.id === courseId);
+    if (!target) return { ok: false, message: 'Curso não encontrado.' };
+    const isAdmin = currentUser.role === 'main_admin' || currentUser.role === 'aux_admin';
+    let nextStatus = status;
+    if (!isAdmin && status === 'published' && target.status !== 'archived') {
+      nextStatus = 'pending_approval';
+    }
+    try {
+      await updateDoc(doc(db, 'courses', courseId), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Estado do Curso Alterado',
+        `Curso "${target.title}" alterado para "${nextStatus}".`
+      );
+      return { ok: true, message: 'Estado do curso atualizado.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+    }
+  };
+
+  const deleteCourse: PlatformContextValue['deleteCourse'] = async (courseId, justification) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.courses.find((c) => c.id === courseId);
+    if (!target) return { ok: false, message: 'Curso não encontrado.' };
+
+    if (currentUser.role === 'aux_admin') {
+      const reqId = generateId('REQ');
+      try {
+        await setDoc(doc(db, 'adminRequests', reqId), {
+          id: reqId,
+          requestedById: currentUser.id,
+          requestedByName: clampStr(currentUser.name, 120),
+          type: 'delete_course' as AdminRequestType,
+          targetId: target.id,
+          targetLabel: clampStr(`Remover curso: ${target.title}`, 200),
+          payload: { courseId: target.id },
+          justification: clampStr(
+            justification || 'Solicitação de remoção pelo Administrador Auxiliar.',
+            1000
+          ),
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        });
+        await writeAuditLog(
+          currentUser,
+          'Pedido de Alteração Submetido',
+          `Solicitou remoção do curso "${target.title}" ao Administrador Principal.`
+        );
+        return { ok: true, message: 'Pedido enviado para aprovação do Administrador Principal.' };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+      }
+    }
+
+    try {
+      await deleteDoc(doc(db, 'courses', courseId));
+      await writeAuditLog(currentUser, 'Curso Removido', `Curso "${target.title}" removido.`);
+      return { ok: true, message: 'Curso removido com sucesso.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `courses/${courseId}`);
+    }
+  };
+
+  const addModuleToCourse: PlatformContextValue['addModuleToCourse'] = async (courseId, title) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.courses.find((c) => c.id === courseId);
+    if (!target) return { ok: false, message: 'Curso não encontrado.' };
+    const newMod: CourseModule = {
+      id: generateId('MOD'),
+      title: clampStr(title, 140),
+      lessons: [],
+    };
+    try {
+      await updateDoc(doc(db, 'courses', courseId), {
+        modules: [...target.modules, newMod],
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, message: 'Módulo adicionado.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+    }
+  };
+
+  const addLessonToModule: PlatformContextValue['addLessonToModule'] = async (
+    courseId,
+    moduleId,
+    lesson
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.courses.find((c) => c.id === courseId);
+    if (!target) return { ok: false, message: 'Curso não encontrado.' };
+    const newLesson: Lesson = {
+      ...lesson,
+      id: generateId('LES'),
+      title: clampStr(lesson.title, 140),
+      videoUrl: clampStr(lesson.videoUrl, 500) || 'builtin://lesson-video',
+      materialSummary: clampStr(lesson.materialSummary, 600),
+    };
+    const nextModules = target.modules.map((m) =>
+      m.id === moduleId ? { ...m, lessons: [...m.lessons, newLesson] } : m
+    );
+    try {
+      await updateDoc(doc(db, 'courses', courseId), {
+        modules: nextModules,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, message: 'Lição adicionada ao módulo.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+    }
+  };
+
+  const deleteLessonFromModule: PlatformContextValue['deleteLessonFromModule'] = async (
+    courseId,
+    moduleId,
+    lessonId
+  ) => {
+    const target = state.courses.find((c) => c.id === courseId);
+    if (!target) return { ok: false, message: 'Curso não encontrado.' };
+    const nextModules = target.modules.map((m) =>
+      m.id === moduleId ? { ...m, lessons: m.lessons.filter((l) => l.id !== lessonId) } : m
+    );
+    try {
+      await updateDoc(doc(db, 'courses', courseId), {
+        modules: nextModules,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, message: 'Lição removida.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+    }
+  };
+
+  const createBook: PlatformContextValue['createBook'] = async (payload) => {
+    if (
+      !currentUser ||
+      !['seller', 'instructor', 'main_admin', 'aux_admin'].includes(currentUser.role)
+    ) {
+      return {
+        ok: false,
+        message: 'Apenas vendedores, formadores ou administradores podem publicar livros.',
+      };
+    }
+    const id = generateId('BK');
+    try {
+      await setDoc(doc(db, 'books', id), {
+        id,
+        title: clampStr(payload.title, 160),
+        author: clampStr(payload.author, 120),
+        category: clampStr(payload.category, 80),
+        description: clampStr(payload.description, 2000),
+        priceKz: Math.max(0, Math.round(payload.priceKz)),
+        format: payload.format,
+        stock: Math.max(0, Math.round(payload.stock)),
+        imageUrl: clampStr(payload.imageUrl, 450000),
+        sellerId: currentUser.id,
+        sellerName: clampStr(currentUser.name, 120),
+        status: 'published' as BookStatus,
+        createdAt: serverTimestamp(),
+      });
+      await writeAuditLog(currentUser, 'Livro Publicado', `Livro "${payload.title}" publicado.`);
+      return { ok: true, message: 'Livro publicado no catálogo!' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `books/${id}`);
+    }
+  };
+
+  const updateBook: PlatformContextValue['updateBook'] = async (bookId, updates) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.books.find((b) => b.id === bookId);
+    if (!target) return { ok: false, message: 'Livro não encontrado.' };
+    try {
+      await updateDoc(doc(db, 'books', bookId), updates);
+      await writeAuditLog(currentUser, 'Livro Atualizado', `Livro "${target.title}" editado.`);
+      return { ok: true, message: 'Livro atualizado.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `books/${bookId}`);
+    }
+  };
+
+  const setBookStatus: PlatformContextValue['setBookStatus'] = async (bookId, status) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.books.find((b) => b.id === bookId);
+    if (!target) return { ok: false, message: 'Livro não encontrado.' };
+    try {
+      await updateDoc(doc(db, 'books', bookId), { status });
+      await writeAuditLog(
+        currentUser,
+        'Estado do Livro',
+        `Livro "${target.title}" alterado para ${status}.`
+      );
+      return { ok: true, message: 'Estado do livro atualizado.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `books/${bookId}`);
+    }
+  };
+
+  const deleteBook: PlatformContextValue['deleteBook'] = async (bookId, justification) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.books.find((b) => b.id === bookId);
+    if (!target) return { ok: false, message: 'Livro não encontrado.' };
+
+    if (currentUser.role === 'aux_admin') {
+      const reqId = generateId('REQ');
+      try {
+        await setDoc(doc(db, 'adminRequests', reqId), {
+          id: reqId,
+          requestedById: currentUser.id,
+          requestedByName: clampStr(currentUser.name, 120),
+          type: 'delete_book' as AdminRequestType,
+          targetId: target.id,
+          targetLabel: clampStr(`Remover livro: ${target.title}`, 200),
+          payload: { bookId: target.id },
+          justification: clampStr(
+            justification || 'Solicitação de remoção pelo Administrador Auxiliar.',
+            1000
+          ),
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        });
+        await writeAuditLog(
+          currentUser,
+          'Pedido de Alteração Submetido',
+          `Solicitou remoção do livro "${target.title}".`
+        );
+        return { ok: true, message: 'Pedido enviado para aprovação do Administrador Principal.' };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+      }
+    }
+
+    try {
+      await deleteDoc(doc(db, 'books', bookId));
+      await writeAuditLog(currentUser, 'Livro Removido', `Livro "${target.title}" removido.`);
+      return { ok: true, message: 'Livro removido com sucesso.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `books/${bookId}`);
+    }
+  };
+
+  const purchaseCourse: PlatformContextValue['purchaseCourse'] = async (
+    courseId,
+    paymentMethod,
+    paymentReference
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão para comprar este curso.' };
+    const course = state.courses.find((c) => c.id === courseId);
+    if (!course) return { ok: false, message: 'Curso não encontrado.' };
+
+    if (state.enrollments.some((e) => e.studentId === currentUser.id && e.courseId === courseId)) {
+      return { ok: false, message: 'Já está inscrito neste curso.' };
+    }
+
+    const gross = course.priceKz;
+    const commission = Math.round(gross * 0.2);
+    const net = gross - commission;
+    const orderId = generateId('ORD');
+    const enrId = generateId('ENR');
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'orders', orderId), {
+        id: orderId,
+        buyerId: currentUser.id,
+        buyerName: clampStr(currentUser.name, 120),
+        sellerId: course.instructorId,
+        sellerName: clampStr(course.instructorName, 120),
+        itemType: 'course',
+        itemId: course.id,
+        itemTitle: clampStr(course.title, 200),
+        grossAmountKz: gross,
+        platformCommissionKz: commission,
+        sellerNetKz: net,
+        paymentMethod: clampStr(paymentMethod || 'Registo Manual (Fase 1)', 120),
+        paymentReference: clampStr(
+          paymentReference || `REF-${Math.floor(10000 + Math.random() * 89999)}`,
+          80
+        ),
+        status: 'confirmed',
+        createdAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'enrollments', enrId), {
+        id: enrId,
+        studentId: currentUser.id,
+        instructorId: course.instructorId,
+        courseId: course.id,
+        completedLessonIds: [],
+        enrolledAt: serverTimestamp(),
+        lastAccessedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      await writeAuditLog(
+        currentUser,
+        'Compra de Curso Registada',
+        `${currentUser.name} comprou "${course.title}" (${gross} Kz · Comissão KLASSORA: ${commission} Kz).`
+      );
+      return {
+        ok: true,
+        message: 'Inscrição confirmada! Todas as aulas em vídeo estão desbloqueadas.',
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `orders/${orderId}`);
+    }
+  };
+
+  const purchaseBook: PlatformContextValue['purchaseBook'] = async (
+    bookId,
+    paymentMethod,
+    paymentReference
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão para comprar este livro.' };
+    const book = state.books.find((b) => b.id === bookId);
+    if (!book) return { ok: false, message: 'Livro não encontrado.' };
+
+    const gross = book.priceKz;
+    const commission = Math.round(gross * 0.2);
+    const net = gross - commission;
+    const orderId = generateId('ORD');
+
+    try {
+      await setDoc(doc(db, 'orders', orderId), {
+        id: orderId,
+        buyerId: currentUser.id,
+        buyerName: clampStr(currentUser.name, 120),
+        sellerId: book.sellerId,
+        sellerName: clampStr(book.sellerName, 120),
+        itemType: 'book',
+        itemId: book.id,
+        itemTitle: clampStr(book.title, 200),
+        grossAmountKz: gross,
+        platformCommissionKz: commission,
+        sellerNetKz: net,
+        paymentMethod: clampStr(paymentMethod || 'Registo Manual (Fase 1)', 120),
+        paymentReference: clampStr(
+          paymentReference || `REF-${Math.floor(10000 + Math.random() * 89999)}`,
+          80
+        ),
+        status: 'confirmed',
+        createdAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Compra de Livro Registada',
+        `${currentUser.name} adquiriu o livro "${book.title}" (${gross} Kz · Comissão 20%: ${commission} Kz).`
+      );
+      return { ok: true, message: 'Compra de livro registada com sucesso!' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}`);
+    }
+  };
+
+  const toggleLessonComplete: PlatformContextValue['toggleLessonComplete'] = async (
+    courseId,
+    lessonId
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const course = state.courses.find((c) => c.id === courseId);
+    const enrollment = state.enrollments.find(
+      (e) => e.studentId === currentUser.id && e.courseId === courseId
+    );
+    if (!course || !enrollment) return { ok: false, message: 'Inscrição não encontrada.' };
+
+    const exists = enrollment.completedLessonIds.includes(lessonId);
+    const updatedCompleted = exists
+      ? enrollment.completedLessonIds.filter((id) => id !== lessonId)
+      : [...enrollment.completedLessonIds, lessonId];
+
+    const totalLessons = getCourseTotalLessons(course.modules);
+    const alreadyHasCert = state.certificates.some(
+      (c) => c.studentId === currentUser.id && c.courseId === courseId
+    );
+    const shouldIssueCert =
+      totalLessons > 0 && updatedCompleted.length >= totalLessons && !alreadyHasCert;
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'enrollments', enrollment.id), {
+        completedLessonIds: updatedCompleted,
+        lastAccessedAt: serverTimestamp(),
+      });
+
+      let certCode = '';
+      if (shouldIssueCert) {
+        const certId = generateId('CERT');
+        certCode = generateVerificationCode();
+        const totalHours = Math.max(1, Math.round(getCourseTotalMinutes(course.modules) / 60));
+        batch.set(doc(db, 'certificates', certId), {
+          id: certId,
+          verificationCode: certCode,
+          studentId: currentUser.id,
+          studentName: clampStr(currentUser.name, 120),
+          instructorId: course.instructorId,
+          courseId: course.id,
+          courseTitle: clampStr(course.title, 200),
+          instructorName: clampStr(course.instructorName, 120),
+          totalHours,
+          issuedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+
+      if (shouldIssueCert) {
+        await writeAuditLog(
+          currentUser,
+          'Certificado Digital Emitido',
+          `Certificado ${certCode} emitido para ${currentUser.name} no curso "${course.title}".`
+        );
+        return {
+          ok: true,
+          message: 'Parabéns! Concluiu 100% do curso e o seu Certificado Digital foi emitido.',
+        };
+      }
+
+      return {
+        ok: true,
+        message: exists ? 'Lição marcada como pendente.' : 'Lição concluída!',
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `enrollments/${enrollment.id}`);
+    }
+  };
+
+  const getEnrollment = (courseId: string, studentId?: string) => {
+    const uid = studentId || currentUser?.id;
+    if (!uid) return undefined;
+    return state.enrollments.find((e) => e.studentId === uid && e.courseId === courseId);
+  };
+
+  const isEnrolled = (courseId: string, studentId?: string) =>
+    Boolean(getEnrollment(courseId, studentId));
+
+  const hasPurchasedBook = (bookId: string, buyerId?: string) => {
+    const uid = buyerId || currentUser?.id;
+    if (!uid) return false;
+    return state.orders.some(
+      (o) => o.buyerId === uid && o.itemType === 'book' && o.itemId === bookId
+    );
+  };
+
+  const getCreatorFinancials = (userId: string): CreatorFinancialSummary => {
+    const userOrders = state.orders.filter(
+      (o) => o.sellerId === userId && o.status === 'confirmed'
+    );
+    const grossSalesKz = userOrders.reduce((acc, o) => acc + o.grossAmountKz, 0);
+    const platformCommissionKz = userOrders.reduce((acc, o) => acc + o.platformCommissionKz, 0);
+    const netEarnedKz = userOrders.reduce((acc, o) => acc + o.sellerNetKz, 0);
+    const penaltiesKz = state.warnings
+      .filter((w) => w.instructorId === userId && w.infractionLevel === 2)
+      .reduce((acc, w) => acc + w.penaltyAmountKz, 0);
+    const paidOutKz = state.payouts
+      .filter((p) => p.recipientId === userId)
+      .reduce((acc, p) => acc + p.amountKz, 0);
+    const withdrawnGrossKz = state.withdrawals
+      .filter((w) => w.userId === userId)
+      .reduce((acc, w) => acc + w.grossAmountKz, 0);
+    const availableBalanceKz = Math.max(
+      0,
+      netEarnedKz - penaltiesKz - paidOutKz - withdrawnGrossKz
+    );
+    return {
+      grossSalesKz,
+      platformCommissionKz,
+      netEarnedKz,
+      penaltiesKz,
+      paidOutKz,
+      withdrawnGrossKz,
+      availableBalanceKz,
+    };
+  };
+
+  const issueWarning: PlatformContextValue['issueWarning'] = async (payload) => {
+    if (!currentUser || !['main_admin', 'aux_admin'].includes(currentUser.role)) {
+      return { ok: false, message: 'Apenas administradores podem aplicar medidas disciplinares.' };
+    }
+    const instructor = state.users.find((u) => u.id === payload.instructorId);
+    if (!instructor) return { ok: false, message: 'Formador não encontrado.' };
+
+    const penalty =
+      payload.infractionLevel === 2 ? Math.max(0, Math.round(payload.penaltyAmountKz)) : 0;
+
+    if (currentUser.role === 'aux_admin' && payload.infractionLevel === 2) {
+      const reqId = generateId('REQ');
+      try {
+        await setDoc(doc(db, 'adminRequests', reqId), {
+          id: reqId,
+          requestedById: currentUser.id,
+          requestedByName: clampStr(currentUser.name, 120),
+          type: 'issue_penalty' as AdminRequestType,
+          targetId: instructor.id,
+          targetLabel: clampStr(
+            `2.ª Infração (Penalização ${penalty.toLocaleString('pt-AO')} Kz) — ${instructor.name}`,
+            200
+          ),
+          payload: {
+            instructorId: instructor.id,
+            infractionLevel: 2,
+            reason: clampStr(payload.reason, 800),
+            penaltyAmountKz: penalty,
+          },
+          justification: clampStr(payload.reason, 1000),
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        });
+        await writeAuditLog(
+          currentUser,
+          'Pedido de Penalização Submetido',
+          `Solicitou 2.ª infração com penalização de ${penalty} Kz para ${instructor.name}.`
+        );
+        return {
+          ok: true,
+          message: 'Penalização submetida para aprovação do Administrador Principal.',
+        };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+      }
+    }
+
+    const warnId = generateId('WRN');
+    try {
+      await setDoc(doc(db, 'warnings', warnId), {
+        id: warnId,
+        instructorId: instructor.id,
+        instructorName: clampStr(instructor.name, 120),
+        infractionLevel: payload.infractionLevel,
+        reason: clampStr(payload.reason, 800),
+        penaltyAmountKz: penalty,
+        acknowledgedByInstructor: false,
+        issuedById: currentUser.id,
+        issuedByName: clampStr(currentUser.name, 120),
+        createdAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        payload.infractionLevel === 1
+          ? 'Advertência Formal Emitida'
+          : 'Penalização Financeira Aplicada',
+        `${payload.infractionLevel}.ª Infração para ${instructor.name}${
+          penalty > 0 ? ` (Penalização: ${penalty} Kz)` : ''
+        }.`
+      );
+      return {
+        ok: true,
+        message:
+          payload.infractionLevel === 1
+            ? 'Advertência formal registada. O formador deverá confirmar digitalmente.'
+            : 'Penalização financeira aplicada sobre o valor a receber do formador.',
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `warnings/${warnId}`);
+    }
+  };
+
+  const acknowledgeWarning: PlatformContextValue['acknowledgeWarning'] = async (warningId) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const warning = state.warnings.find((w) => w.id === warningId);
+    if (!warning || warning.instructorId !== currentUser.id) {
+      return { ok: false, message: 'Advertência não encontrada.' };
+    }
+    try {
+      await updateDoc(doc(db, 'warnings', warningId), {
+        acknowledgedByInstructor: true,
+        acknowledgedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Confirmação Digital de Advertência',
+        `${currentUser.name} confirmou digitalmente a receção da advertência ${warningId}.`
+      );
+      return { ok: true, message: 'Confirmação digital registada no seu histórico.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `warnings/${warningId}`);
+    }
+  };
+
+  const recordPayout: PlatformContextValue['recordPayout'] = async (payload) => {
+    if (!currentUser || !['main_admin', 'aux_admin'].includes(currentUser.role)) {
+      return { ok: false, message: 'Apenas a administração pode confirmar pagamentos.' };
+    }
+    const recipient = state.users.find((u) => u.id === payload.recipientId);
+    if (!recipient) return { ok: false, message: 'Destinatário não encontrado.' };
+
+    const amount = Math.max(1, Math.round(payload.amountKz));
+    const summary = getCreatorFinancials(recipient.id);
+    if (amount > summary.availableBalanceKz) {
+      return {
+        ok: false,
+        message: `O valor excede o saldo disponível a receber (${summary.availableBalanceKz.toLocaleString('pt-AO')} Kz).`,
+      };
+    }
+
+    if (currentUser.role === 'aux_admin') {
+      const reqId = generateId('REQ');
+      try {
+        await setDoc(doc(db, 'adminRequests', reqId), {
+          id: reqId,
+          requestedById: currentUser.id,
+          requestedByName: clampStr(currentUser.name, 120),
+          type: 'confirm_payout' as AdminRequestType,
+          targetId: recipient.id,
+          targetLabel: clampStr(
+            `${recipient.name} — Liquidação de ${amount.toLocaleString('pt-AO')} Kz`,
+            200
+          ),
+          payload: {
+            amountKz: amount,
+            method: clampStr(payload.method, 120),
+            reference: clampStr(payload.reference, 80),
+          },
+          justification: clampStr(
+            `Solicitação de liquidação administrativa (${payload.method}).`,
+            1000
+          ),
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        });
+        await writeAuditLog(
+          currentUser,
+          'Pedido de Liquidação Submetido',
+          `Solicitou aprovação para pagar ${amount} Kz a ${recipient.name}.`
+        );
+        return {
+          ok: true,
+          message: 'Pedido de pagamento submetido para aprovação do Administrador Principal.',
+        };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+      }
+    }
+
+    const payId = generateId('PAY');
+    const refStr = clampStr(payload.reference || `LIQ-${Date.now().toString().slice(-5)}`, 80);
+    try {
+      await setDoc(doc(db, 'payouts', payId), {
+        id: payId,
+        recipientId: recipient.id,
+        recipientName: clampStr(recipient.name, 120),
+        amountKz: amount,
+        method: clampStr(payload.method || 'Transferência Bancária IBAN', 120),
+        reference: refStr,
+        confirmedById: currentUser.id,
+        confirmedByName: clampStr(currentUser.name, 120),
+        createdAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Pagamento a Formador Confirmado',
+        `Confirmada liquidação de ${amount} Kz para ${recipient.name} (Ref: ${refStr}).`
+      );
+      return { ok: true, message: 'Pagamento registado e confirmado com sucesso.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `payouts/${payId}`);
+    }
+  };
+
+  const requestWithdrawal: PlatformContextValue['requestWithdrawal'] = async (payload) => {
+    if (!currentUser) {
+      return { ok: false, message: 'Inicie sessão para solicitar um levantamento.' };
+    }
+    if (currentUser.status !== 'active') {
+      return { ok: false, message: 'A sua conta encontra-se suspensa e não pode efetuar levantamentos.' };
+    }
+    if (platformStatus.isNeutralized && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'A plataforma está temporariamente neutralizada pelo Administrador Principal.' };
+    }
+
+    const balanceBeforeKz = Math.round(getCreatorFinancials(currentUser.id).availableBalanceKz);
+    if (balanceBeforeKz < 100) {
+      return {
+        ok: false,
+        message: 'Não possui saldo disponível suficiente (mínimo de 100 Kz) para efetuar levantamento.',
+      };
+    }
+
+    const grossAmountKz = Math.round(Number(payload.amountKz) || 0);
+    if (grossAmountKz < 100) {
+      return { ok: false, message: 'O valor mínimo para levantamento é de 100 Kz.' };
+    }
+    if (grossAmountKz > balanceBeforeKz) {
+      return {
+        ok: false,
+        message: `O valor solicitado (${grossAmountKz.toLocaleString('pt-AO')} Kz) ultrapassa o seu saldo disponível (${balanceBeforeKz.toLocaleString('pt-AO')} Kz).`,
+      };
+    }
+
+    const destination = clampStr(payload.destination, 160);
+    if (destination.length < 4) {
+      return {
+        ok: false,
+        message: 'Indique um destino válido (número Multicaixa Express ou IBAN bancário).',
+      };
+    }
+
+    const adminFeeKz = Math.round(grossAmountKz * WITHDRAWAL_ADMIN_FEE_RATE);
+    const netAmountKz = grossAmountKz - adminFeeKz;
+    const remainingBalanceKz = balanceBeforeKz - grossAmountKz;
+    const withdrawalId = generateId('WDR');
+    const reference = `LEV-${Date.now().toString().slice(-6)}`;
+    const nowIso = new Date().toISOString();
+
+    try {
+      await setDoc(doc(db, 'withdrawals', withdrawalId), {
+        id: withdrawalId,
+        userId: currentUser.id,
+        userName: clampStr(currentUser.name, 120),
+        userRole: currentUser.role,
+        grossAmountKz,
+        adminFeeKz,
+        netAmountKz,
+        balanceBeforeKz,
+        remainingBalanceKz,
+        method: payload.method,
+        destination,
+        reference,
+        status: 'confirmed',
+        createdAt: serverTimestamp(),
+      });
+
+      await writeAuditLog(
+        currentUser,
+        'Levantamento com Taxa Adm. 20%',
+        `${currentUser.name} levantou ${grossAmountKz.toLocaleString('pt-AO')} Kz (Taxa Adm. 20%: ${adminFeeKz.toLocaleString('pt-AO')} Kz | Líquido: ${netAmountKz.toLocaleString('pt-AO')} Kz | Saldo restante: ${remainingBalanceKz.toLocaleString('pt-AO')} Kz) · Ref: ${reference}.`
+      );
+
+      const record: WithdrawalRecord = {
+        id: withdrawalId,
+        userId: currentUser.id,
+        userName: clampStr(currentUser.name, 120),
+        userRole: currentUser.role,
+        grossAmountKz,
+        adminFeeKz,
+        netAmountKz,
+        balanceBeforeKz,
+        remainingBalanceKz,
+        method: payload.method,
+        destination,
+        reference,
+        status: 'confirmed',
+        createdAt: nowIso,
+      };
+
+      return {
+        ok: true,
+        message: `Levantamento ${reference} confirmado! Recebe ${netAmountKz.toLocaleString('pt-AO')} Kz (taxa de 20%: ${adminFeeKz.toLocaleString('pt-AO')} Kz). Saldo restante: ${remainingBalanceKz.toLocaleString('pt-AO')} Kz.`,
+        withdrawal: record,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `withdrawals/${withdrawalId}`);
+    }
+  };
+
+  const setUserAccountStatus: PlatformContextValue['setUserAccountStatus'] = async (
+    userId,
+    status,
+    reason
+  ) => {
+    if (!currentUser || !['main_admin', 'aux_admin'].includes(currentUser.role)) {
+      return { ok: false, message: 'Apenas administradores podem gerir contas.' };
+    }
+    const target = state.users.find((u) => u.id === userId);
+    if (!target) return { ok: false, message: 'Utilizador não encontrado.' };
+    if (target.role === 'main_admin') {
+      return { ok: false, message: 'A conta do Administrador Principal não pode ser suspensa.' };
+    }
+
+    if (currentUser.role === 'aux_admin') {
+      const reqId = generateId('REQ');
+      const reqType: AdminRequestType =
+        status === 'suspended' ? 'suspend_user' : 'reactivate_user';
+      try {
+        await setDoc(doc(db, 'adminRequests', reqId), {
+          id: reqId,
+          requestedById: currentUser.id,
+          requestedByName: clampStr(currentUser.name, 120),
+          type: reqType,
+          targetId: target.id,
+          targetLabel: clampStr(
+            `${status === 'suspended' ? 'Suspender' : 'Reativar'} conta: ${target.name}`,
+            200
+          ),
+          payload: { userId: target.id, status, reason: clampStr(reason, 400) },
+          justification: clampStr(
+            reason || 'Solicitação submetida pelo Administrador Auxiliar.',
+            1000
+          ),
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        });
+        await writeAuditLog(
+          currentUser,
+          'Pedido de Alteração de Conta',
+          `Solicitou ${status === 'suspended' ? 'suspensão' : 'reativação'} da conta ${target.name}.`
+        );
+        return { ok: true, message: 'Pedido enviado para aprovação do Administrador Principal.' };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+      }
+    }
+
+    try {
+      const batch = writeBatch(db);
+      const userUpdate: Record<string, unknown> = {
+        status,
+        updatedAt: serverTimestamp(),
+      };
+      if (status === 'suspended') {
+        userUpdate.suspensionReason = clampStr(reason || 'Suspensão administrativa.', 400);
+      } else {
+        userUpdate.suspensionReason = '';
+      }
+      batch.update(doc(db, 'users', userId), userUpdate);
+      batch.update(doc(db, 'publicProfiles', userId), { status });
+      await batch.commit();
+      await writeAuditLog(
+        currentUser,
+        status === 'suspended' ? 'Conta Suspensa' : 'Conta Reativada',
+        `Conta de ${target.name} (${target.email || target.phone}) alterada para ${status}.`
+      );
+      return {
+        ok: true,
+        message: status === 'suspended' ? 'Conta suspensa.' : 'Conta reativada com sucesso.',
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+    }
+  };
+
+  const setUserRole: PlatformContextValue['setUserRole'] = async (userId, role) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode alterar perfis.' };
+    }
+    const target = state.users.find((u) => u.id === userId);
+    if (!target) return { ok: false, message: 'Utilizador não encontrado.' };
+    if (target.id === currentUser.id) {
+      return { ok: false, message: 'Não pode alterar o seu próprio perfil de Administrador Principal.' };
+    }
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', userId), {
+        role,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'publicProfiles', userId), {
+        role,
+      });
+      await batch.commit();
+      await writeAuditLog(
+        currentUser,
+        'Perfil de Acesso Alterado',
+        `${target.name} atualizado para ${getRoleLabel(role)}.`
+      );
+      return { ok: true, message: `Perfil atualizado para ${getRoleLabel(role)}.` };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+    }
+  };
+
+  const issueAdminCertificate: PlatformContextValue['issueAdminCertificate'] = async (payload) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message: 'Apenas o Administrador Principal pode criar e enviar certificados.',
+      };
+    }
+    const recipient = state.users.find((u) => u.id === payload.recipientId);
+    if (!recipient) {
+      return { ok: false, message: 'Selecione um utilizador destinatário válido.' };
+    }
+
+    const studentName = clampStr(payload.studentName.trim() || recipient.name, 120);
+    const courseTitle = clampStr(payload.courseTitle.trim(), 200);
+    const instructorName = clampStr(
+      payload.instructorName.trim() || 'KLASSORA · Administração Principal',
+      120
+    );
+    const totalHours = Math.max(1, Math.min(10000, Math.round(Number(payload.totalHours) || 1)));
+    const rawCode = (payload.verificationCode || '').trim();
+    const verificationCode = clampStr(
+      rawCode.length >= 4 ? rawCode : generateVerificationCode(),
+      64
+    );
+
+    if (studentName.length < 2) {
+      return { ok: false, message: 'Indique o nome completo para constar no certificado.' };
+    }
+    if (courseTitle.length < 2) {
+      return { ok: false, message: 'Indique o nome do curso ou formação do certificado.' };
+    }
+
+    const matchedCourse = payload.courseId
+      ? state.courses.find((c) => c.id === payload.courseId)
+      : undefined;
+    const courseId = matchedCourse ? matchedCourse.id : 'CERT-ADMIN-MANUAL';
+    const instructorId = matchedCourse ? matchedCourse.instructorId : currentUser.id;
+    const certId = generateId('CERT');
+
+    try {
+      await setDoc(doc(db, 'certificates', certId), {
+        id: certId,
+        verificationCode,
+        studentId: recipient.id,
+        studentName,
+        instructorId,
+        courseId,
+        courseTitle,
+        instructorName,
+        totalHours,
+        issuedAt: serverTimestamp(),
+      });
+
+      await writeAuditLog(
+        currentUser,
+        'Certificado Criado pelo Admin Principal',
+        `Certificado ${verificationCode} ("${courseTitle}") criado e enviado para ${studentName}.`
+      );
+
+      if (payload.sendNotificationMessage !== false && recipient.id !== currentUser.id) {
+        try {
+          const msgId = generateId('MSG');
+          await setDoc(doc(db, 'messages', msgId), {
+            id: msgId,
+            senderId: currentUser.id,
+            senderName: clampStr(currentUser.name, 120),
+            senderRole: currentUser.role,
+            recipientId: recipient.id,
+            recipientName: clampStr(recipient.name, 120),
+            recipientRole: recipient.role,
+            subject: clampStr(`Certificado Digital Emitido: ${courseTitle}`, 160),
+            body: clampStr(
+              `Olá ${studentName}, o Administrador Principal emitiu e enviou o seu Certificado Digital de "${courseTitle}" (${totalHours} hora(s)). Código de verificação: ${verificationCode}. Já pode abri-lo e imprimi-lo na aba Certificados do seu painel.`,
+              2000
+            ),
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Não bloqueia o envio do certificado caso o perfil público não esteja presente
+        }
+      }
+
+      return {
+        ok: true,
+        certificateId: certId,
+        message: `Certificado ${verificationCode} criado e enviado para ${studentName}.`,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `certificates/${certId}`);
+    }
+  };
+
+  const deleteCertificate: PlatformContextValue['deleteCertificate'] = async (certificateId) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode remover certificados.' };
+    }
+    const cert = state.certificates.find((c) => c.id === certificateId);
+    if (!cert) return { ok: false, message: 'Certificado não encontrado.' };
+    try {
+      await deleteDoc(doc(db, 'certificates', certificateId));
+      await writeAuditLog(
+        currentUser,
+        'Certificado Removido',
+        `Certificado ${cert.verificationCode} (${cert.studentName}) removido pelo Administrador Principal.`
+      );
+      return { ok: true, message: 'Certificado removido com sucesso.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `certificates/${certificateId}`);
+    }
+  };
+
+  const resolveAdminChangeRequest: PlatformContextValue['resolveAdminChangeRequest'] = async (
+    requestId,
+    decision
+  ) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message: 'Apenas o Administrador Principal pode aprovar ou rejeitar pedidos.',
+      };
+    }
+    const req = state.adminRequests.find((r) => r.id === requestId);
+    if (!req || req.status !== 'pending') {
+      return { ok: false, message: 'Pedido inválido ou já processado.' };
+    }
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'adminRequests', requestId), {
+        status: decision,
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+      });
+
+      if (decision === 'approved') {
+        if (req.type === 'suspend_user' || req.type === 'reactivate_user') {
+          const nextStatus = req.type === 'suspend_user' ? 'suspended' : 'active';
+          batch.update(doc(db, 'users', req.targetId), {
+            status: nextStatus,
+            suspensionReason: nextStatus === 'suspended' ? clampStr(req.justification, 400) : '',
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'publicProfiles', req.targetId), { status: nextStatus });
+        } else if (req.type === 'delete_course') {
+          batch.delete(doc(db, 'courses', req.targetId));
+        } else if (req.type === 'delete_book') {
+          batch.delete(doc(db, 'books', req.targetId));
+        } else if (req.type === 'confirm_payout') {
+          const recipient = state.users.find((u) => u.id === req.targetId);
+          if (recipient) {
+            const payId = generateId('PAY');
+            batch.set(doc(db, 'payouts', payId), {
+              id: payId,
+              recipientId: recipient.id,
+              recipientName: clampStr(recipient.name, 120),
+              amountKz: Number(req.payload.amountKz || 0),
+              method: clampStr(String(req.payload.method || 'Transferência Bancária IBAN'), 120),
+              reference: clampStr(
+                String(req.payload.reference || `LIQ-${Date.now().toString().slice(-5)}`),
+                80
+              ),
+              confirmedById: currentUser.id,
+              confirmedByName: clampStr(currentUser.name, 120),
+              createdAt: serverTimestamp(),
+            });
+          }
+        } else if (req.type === 'issue_penalty') {
+          const instructor = state.users.find((u) => u.id === req.targetId);
+          if (instructor) {
+            const warnId = generateId('WRN');
+            batch.set(doc(db, 'warnings', warnId), {
+              id: warnId,
+              instructorId: instructor.id,
+              instructorName: clampStr(instructor.name, 120),
+              infractionLevel: 2,
+              reason: clampStr(String(req.payload.reason || req.justification), 800),
+              penaltyAmountKz: Number(req.payload.penaltyAmountKz || 0),
+              acknowledgedByInstructor: false,
+              issuedById: currentUser.id,
+              issuedByName: clampStr(currentUser.name, 120),
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      await batch.commit();
+      await writeAuditLog(
+        currentUser,
+        decision === 'approved'
+          ? 'Pedido Administrativo Aprovado'
+          : 'Pedido Administrativo Rejeitado',
+        `${currentUser.name} ${decision === 'approved' ? 'aprovou e executou' : 'rejeitou'}: "${
+          req.targetLabel
+        }" (pedido por ${req.requestedByName}).`
+      );
+      return {
+        ok: true,
+        message:
+          decision === 'approved'
+            ? 'Alteração aprovada e executada com sucesso.'
+            : 'Pedido rejeitado e registado no histórico.',
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `adminRequests/${requestId}`);
+    }
+  };
+
+  const resolveFraudAttempt: PlatformContextValue['resolveFraudAttempt'] = async (
+    attemptId,
+    decision,
+    verificationNotes
+  ) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message: 'Apenas o Administrador Principal pode comprovar a titularidade e liberar contas.',
+      };
+    }
+    const attempt = fraudAttempts.find((f) => f.id === attemptId);
+    if (!attempt) return { ok: false, message: 'Registo de tentativa de golpe não encontrado.' };
+    if (attempt.status !== 'pending_review') {
+      return { ok: false, message: 'Este alerta já foi analisado anteriormente.' };
+    }
+    const cleanNotes = clampStr(verificationNotes, 1000);
+    if (decision === 'verified_released' && cleanNotes.length < 5) {
+      return {
+        ok: false,
+        message:
+          'Descreva brevemente como comprovou que se trata do titular legítimo da conta antes de liberar.',
+      };
+    }
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'fraudAttempts', attemptId), {
+        status: decision,
+        verificationNotes: clampStr(
+          cleanNotes ||
+            (decision === 'confirmed_fraud'
+              ? 'Tentativa de golpe confirmada pela administração. Conta mantida suspensa.'
+              : ''),
+          1000
+        ),
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+      });
+
+      if (decision === 'verified_released') {
+        batch.update(doc(db, 'users', attempt.userId), {
+          status: 'active',
+          suspensionReason: '',
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'publicProfiles', attempt.userId), {
+          status: 'active',
+        });
+
+        const msgId = generateId('MSG');
+        batch.set(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: attempt.userId,
+          recipientName: clampStr(attempt.userName, 120),
+          recipientRole: attempt.userRole,
+          subject: clampStr('Conta Liberada · Titularidade Comprovada', 160),
+          body: clampStr(
+            `Olá ${attempt.userName}, após comprovação de titularidade (${cleanNotes}), o Administrador Principal liberou a funcionalidade normal da sua conta na KLASSORA.`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      const logId = generateId('LOG');
+      batch.set(doc(db, 'auditLogs', logId), {
+        id: logId,
+        actorId: currentUser.id,
+        actorName: clampStr(currentUser.name, 120),
+        actorRole: currentUser.role,
+        action:
+          decision === 'verified_released'
+            ? 'Titular Comprovado e Conta Liberada'
+            : 'Tentativa de Golpe Confirmada',
+        details: clampStr(
+          `${attempt.userName} (${attempt.userPhone || attempt.userEmail}): ${cleanNotes || 'Suspensão mantida.'}`,
+          1000
+        ),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      return {
+        ok: true,
+        message:
+          decision === 'verified_released'
+            ? `Titularidade de ${attempt.userName} comprovada. Conta liberada para uso normal!`
+            : `Tentativa de golpe confirmada para ${attempt.userName}. A conta permanece suspensa.`,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `fraudAttempts/${attemptId}`);
+    }
+  };
+
+  const setPlatformNeutralized: PlatformContextValue['setPlatformNeutralized'] = async (
+    neutralized,
+    reason
+  ) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message: 'Apenas o Administrador Principal pode neutralizar ou ligar a plataforma.',
+      };
+    }
+    const cleanReason = clampStr(
+      reason || 'Neutralização preventiva ativada manualmente por irregularidade detetada.',
+      500
+    );
+
+    try {
+      const batch = writeBatch(db);
+      if (neutralized) {
+        batch.set(doc(db, 'platformSettings', 'global'), {
+          id: 'global',
+          isNeutralized: true,
+          neutralizedReason: cleanReason,
+          neutralizedById: currentUser.id,
+          neutralizedByName: clampStr(currentUser.name, 120),
+          neutralizedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(doc(db, 'platformSettings', 'global'), {
+          id: 'global',
+          isNeutralized: false,
+          neutralizedReason: '',
+          reactivatedByName: clampStr(currentUser.name, 120),
+          reactivatedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const logId = generateId('LOG');
+      batch.set(doc(db, 'auditLogs', logId), {
+        id: logId,
+        actorId: currentUser.id,
+        actorName: clampStr(currentUser.name, 120),
+        actorRole: currentUser.role,
+        action: neutralized ? 'Plataforma Neutralizada Manualmente' : 'Plataforma Ligada de Volta',
+        details: clampStr(
+          neutralized
+            ? `Plataforma inteira neutralizada por ${currentUser.name}. Motivo: ${cleanReason}`
+            : `Plataforma reativada e ligada de volta ao funcionamento normal por ${currentUser.name}.`,
+          1000
+        ),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      return {
+        ok: true,
+        message: neutralized
+          ? 'Plataforma neutralizada manualmente. Todos os acessos de utilizadores e compras foram suspensos.'
+          : 'Plataforma ligada de volta! O acesso normal foi restabelecido para todos os utilizadores.',
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'platformSettings/global');
+    }
+  };
+
+  const sendMessage: PlatformContextValue['sendMessage'] = async (payload) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão para enviar mensagens.' };
+    const recipient = state.users.find((u) => u.id === payload.recipientId);
+    if (!recipient) return { ok: false, message: 'Destinatário não encontrado.' };
+    if (!payload.body.trim()) return { ok: false, message: 'Escreva uma mensagem.' };
+
+    const msgId = generateId('MSG');
+    try {
+      await setDoc(doc(db, 'messages', msgId), {
+        id: msgId,
+        senderId: currentUser.id,
+        senderName: clampStr(currentUser.name, 120),
+        senderRole: currentUser.role,
+        recipientId: recipient.id,
+        recipientName: clampStr(recipient.name, 120),
+        recipientRole: recipient.role,
+        subject: clampStr(payload.subject || 'Mensagem na plataforma KLASSORA', 160),
+        body: clampStr(payload.body, 2000),
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+      return { ok: true, message: `Mensagem enviada para ${recipient.name}.` };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `messages/${msgId}`);
+    }
+  };
+
+  const markMessageRead = async (messageId: string) => {
+    if (!currentUser) return;
+    const msg = state.messages.find((m) => m.id === messageId);
+    if (!msg || msg.read || msg.recipientId !== currentUser.id) return;
+    try {
+      await updateDoc(doc(db, 'messages', messageId), { read: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `messages/${messageId}`);
+    }
+  };
+
+  const submitComplaint: PlatformContextValue['submitComplaint'] = async (payload) => {
+    if (!currentUser) {
+      return { ok: false, message: 'Inicie sessão para enviar uma denúncia ou reclamação.' };
+    }
+    if (!payload.description.trim()) {
+      return { ok: false, message: 'Descreva o motivo da reclamação.' };
+    }
+    const cmpId = generateId('CMP');
+    const title = clampStr(payload.targetTitle || 'Plataforma KLASSORA', 160);
+    try {
+      await setDoc(doc(db, 'complaints', cmpId), {
+        id: cmpId,
+        reporterId: currentUser.id,
+        reporterName: clampStr(currentUser.name, 120),
+        targetType: payload.targetType,
+        targetTitle: title,
+        description: clampStr(payload.description, 2000),
+        status: 'open',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Denúncia / Reclamação Registada',
+        `Nova ocorrência submetida sobre "${title}".`
+      );
+      return { ok: true, message: 'Reclamação registada. A administração irá analisar em breve.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `complaints/${cmpId}`);
+    }
+  };
+
+  const updateComplaintStatus: PlatformContextValue['updateComplaintStatus'] = async (
+    complaintId,
+    status,
+    adminNotes
+  ) => {
+    if (!currentUser || !['main_admin', 'aux_admin'].includes(currentUser.role)) {
+      return { ok: false, message: 'Sem permissão.' };
+    }
+    const target = state.complaints.find((c) => c.id === complaintId);
+    if (!target) return { ok: false, message: 'Ocorrência não encontrada.' };
+    try {
+      const updates: Record<string, unknown> = {
+        status,
+        updatedAt: serverTimestamp(),
+      };
+      if (adminNotes !== undefined) updates.adminNotes = clampStr(adminNotes, 1000);
+      if (status === 'resolved') updates.resolvedByName = clampStr(currentUser.name, 120);
+
+      await updateDoc(doc(db, 'complaints', complaintId), updates);
+      await writeAuditLog(
+        currentUser,
+        'Ocorrência Atualizada',
+        `Reclamação ${complaintId} atualizada para "${status}".`
+      );
+      return { ok: true, message: 'Estado da ocorrência atualizado.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `complaints/${complaintId}`);
+    }
+  };
+
+  return (
+    <PlatformContext.Provider
+      value={{
+        state,
+        authReady,
+        firebaseUser,
+        currentUser,
+        needsOnboarding,
+        needsPasswordUnlock,
+        suspendedNotice,
+        isMainAdminBootstrapped,
+        signInWithGoogle,
+        completeRegistration,
+        logout,
+        updateProfile,
+        updateSecondPassword,
+        verifySecondPassword,
+        verifyUserPasswordWithStrike,
+        unlockSessionWithPassword,
+        createCourse,
+        updateCourse,
+        setCourseStatus,
+        deleteCourse,
+        addModuleToCourse,
+        addLessonToModule,
+        deleteLessonFromModule,
+        createBook,
+        updateBook,
+        setBookStatus,
+        deleteBook,
+        purchaseCourse,
+        purchaseBook,
+        toggleLessonComplete,
+        getEnrollment,
+        isEnrolled,
+        hasPurchasedBook,
+        getCreatorFinancials,
+        issueWarning,
+        acknowledgeWarning,
+        recordPayout,
+        requestWithdrawal,
+        setUserAccountStatus,
+        setUserRole,
+        issueAdminCertificate,
+        deleteCertificate,
+        resolveAdminChangeRequest,
+        resolveFraudAttempt,
+        platformStatus,
+        setPlatformNeutralized,
+        seedInitialCatalog,
+        sendMessage,
+        markMessageRead,
+        submitComplaint,
+        updateComplaintStatus,
+      }}
+    >
+      {children}
+    </PlatformContext.Provider>
+  );
+};
+
+export function usePlatform() {
+  const ctx = useContext(PlatformContext);
+  if (!ctx) throw new Error('usePlatform deve ser usado dentro de PlatformProvider');
+  return ctx;
+}

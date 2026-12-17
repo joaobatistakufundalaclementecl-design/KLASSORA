@@ -1,0 +1,375 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Perfil privado do utilizador na plataforma KLASSORA (inclui PII e estado de conta).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "secondPassword": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "suspensionReason": { "type": "string", "maxLength": 400 },
+        "bio": { "type": "string", "maxLength": 600 },
+        "termsAccepted": { "type": "boolean" },
+        "termsAcceptedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "name", "email", "phone", "role", "status", "termsAccepted", "termsAcceptedAt", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Diretório público sem PII para identificação de formadores e vendedores.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "bio": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "name", "role", "status", "createdAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Curso online com módulos e lições em vídeo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "priceKz": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "instructorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instructorName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending_approval", "published", "archived", "rejected"] },
+        "modules": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "title", "category", "description", "priceKz", "imageUrl", "instructorId", "instructorName", "status", "modules", "createdAt", "updatedAt"]
+    },
+    "Book": {
+      "title": "Book",
+      "description": "Livro publicado para comercialização na livraria KLASSORA.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "author": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "priceKz": { "type": "number" },
+        "format": { "type": "string", "enum": ["Digital (PDF/EPUB)", "Físico (Entrega)", "Digital + Físico"] },
+        "stock": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "sellerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending_approval", "published", "archived", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "title", "author", "category", "description", "priceKz", "format", "stock", "imageUrl", "sellerId", "sellerName", "status", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Compra registada (curso ou livro) com comissão de 20% KLASSORA e 80% líquido para o criador.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerName": { "type": "string", "maxLength": 120 },
+        "sellerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "itemType": { "type": "string", "enum": ["course", "book"] },
+        "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemTitle": { "type": "string", "maxLength": 200 },
+        "grossAmountKz": { "type": "number" },
+        "platformCommissionKz": { "type": "number" },
+        "sellerNetKz": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 120 },
+        "paymentReference": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["confirmed", "pending_verification"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "buyerId", "buyerName", "sellerId", "sellerName", "itemType", "itemId", "itemTitle", "grossAmountKz", "platformCommissionKz", "sellerNetKz", "paymentMethod", "paymentReference", "status", "createdAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Inscrição do aluno num curso com registo das lições concluídas.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instructorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "completedLessonIds": { "type": "array" },
+        "enrolledAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "lastAccessedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "studentId", "instructorId", "courseId", "completedLessonIds", "enrolledAt", "lastAccessedAt"]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Certificado digital emitido após conclusão de 100% do curso ou criado e enviado diretamente pelo Administrador Principal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "verificationCode": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "instructorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "instructorName": { "type": "string", "maxLength": 120 },
+        "totalHours": { "type": "number" },
+        "issuedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "verificationCode", "studentId", "studentName", "instructorId", "courseId", "courseTitle", "instructorName", "totalHours", "issuedAt"]
+    },
+    "InstructorWarning": {
+      "title": "InstructorWarning",
+      "description": "Registo disciplinar de formadores (1.ª infração advertência, 2.ª infração penalização financeira).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instructorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instructorName": { "type": "string", "maxLength": 120 },
+        "infractionLevel": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 800 },
+        "penaltyAmountKz": { "type": "number" },
+        "acknowledgedByInstructor": { "type": "boolean" },
+        "acknowledgedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "issuedById": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "issuedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "instructorId", "instructorName", "infractionLevel", "reason", "penaltyAmountKz", "acknowledgedByInstructor", "issuedById", "issuedByName", "createdAt"]
+    },
+    "PayoutRecord": {
+      "title": "PayoutRecord",
+      "description": "Pagamento liquidado e confirmado pela administração aos formadores e vendedores.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientName": { "type": "string", "maxLength": 120 },
+        "amountKz": { "type": "number" },
+        "method": { "type": "string", "maxLength": 120 },
+        "reference": { "type": "string", "maxLength": 80 },
+        "confirmedById": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "confirmedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "recipientId", "recipientName", "amountKz", "method", "reference", "confirmedById", "confirmedByName", "createdAt"]
+    },
+    "WithdrawalRecord": {
+      "title": "WithdrawalRecord",
+      "description": "Levantamento de saldo solicitado por utilizador com taxa administrativa automática de 20%, saldo restante calculado antes da confirmação.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "userRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "grossAmountKz": { "type": "number" },
+        "adminFeeKz": { "type": "number" },
+        "netAmountKz": { "type": "number" },
+        "balanceBeforeKz": { "type": "number" },
+        "remainingBalanceKz": { "type": "number" },
+        "method": { "type": "string", "enum": ["Multicaixa Express", "Transferência Bancária IBAN"] },
+        "destination": { "type": "string", "minLength": 4, "maxLength": 160 },
+        "reference": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["confirmed"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": [
+        "id", "userId", "userName", "userRole", "grossAmountKz", "adminFeeKz",
+        "netAmountKz", "balanceBeforeKz", "remainingBalanceKz", "method",
+        "destination", "reference", "status", "createdAt"
+      ]
+    },
+    "InternalMessage": {
+      "title": "InternalMessage",
+      "description": "Mensagem interna entre alunos, formadores, vendedores e administradores.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientName": { "type": "string", "maxLength": 120 },
+        "recipientRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "subject": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "senderId", "senderName", "senderRole", "recipientId", "recipientName", "recipientRole", "subject", "body", "read", "createdAt"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Denúncia ou reclamação encaminhada à administração.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "enum": ["course", "book", "user", "platform"] },
+        "targetTitle": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved"] },
+        "adminNotes": { "type": "string", "maxLength": 1000 },
+        "resolvedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "reporterId", "reporterName", "targetType", "targetTitle", "description", "status", "createdAt", "updatedAt"]
+    },
+    "AdminChangeRequest": {
+      "title": "AdminChangeRequest",
+      "description": "Pedido submetido por administrador auxiliar para aprovação do administrador principal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedById": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedByName": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["suspend_user", "reactivate_user", "delete_course", "delete_book", "confirm_payout", "issue_penalty"] },
+        "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetLabel": { "type": "string", "maxLength": 200 },
+        "payload": { "type": "object" },
+        "justification": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "requestedById", "requestedByName", "type", "targetId", "targetLabel", "payload", "justification", "status", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registo cronológico das atividades e alterações administrativas.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "action": { "type": "string", "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "actorId", "actorName", "actorRole", "action", "details", "createdAt"]
+    },
+    "FraudAttempt": {
+      "title": "FraudAttempt",
+      "description": "Registo automático de tentativa de golpe quando um utilizador erra duas vezes a sua palavra-passe, suspendendo a conta até validação de titularidade pelo Administrador Principal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "userPhone": { "type": "string", "maxLength": 40 },
+        "userRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "attemptCount": { "type": "number" },
+        "context": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending_review", "verified_released", "confirmed_fraud"] },
+        "verificationNotes": { "type": "string", "maxLength": 1000 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "userId", "userName", "userEmail", "userPhone", "userRole", "attemptCount", "context", "status", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Controlo global de estado da plataforma (neutralização de emergência e reativação pelo Administrador Principal).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isNeutralized": { "type": "boolean" },
+        "neutralizedReason": { "type": "string", "maxLength": 500 },
+        "neutralizedById": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "neutralizedByName": { "type": "string", "maxLength": 120 },
+        "neutralizedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "reactivatedByName": { "type": "string", "maxLength": 120 },
+        "reactivatedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "isNeutralized", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Perfis privados dos utilizadores com PII isolado."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Diretório público de formadores e vendedores sem PII."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Catálogo de cursos com módulos e lições em vídeo."
+    },
+    "/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Catálogo de livros publicados para venda."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Registo de compras com repartição de 20% KLASSORA e 80% criador."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Inscrições de alunos e progresso das aulas."
+    },
+    "/certificates/{certificateId}": {
+      "schema": { "$ref": "#/entities/Certificate" },
+      "description": "Certificados digitais emitidos aos alunos."
+    },
+    "/warnings/{warningId}": {
+      "schema": { "$ref": "#/entities/InstructorWarning" },
+      "description": "Advertências e penalizações disciplinares aplicadas a formadores."
+    },
+    "/payouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/PayoutRecord" },
+      "description": "Pagamentos liquidados aos formadores e vendedores."
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRecord" },
+      "description": "Levantamentos efetuados pelos utilizadores com taxa administrativa automática de 20%."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/InternalMessage" },
+      "description": "Mensagens internas entre utilizadores."
+    },
+    "/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Denúncias e reclamações."
+    },
+    "/adminRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/AdminChangeRequest" },
+      "description": "Pedidos de alteração submetidos por administradores auxiliares."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Histórico de atividades e ações administrativas."
+    },
+    "/fraudAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/FraudAttempt" },
+      "description": "Alertas de tentativa de golpe após dois erros de palavra-passe com suspensão automática até comprovação do titular."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Estado global da plataforma para neutralização manual de emergência e reativação."
+    }
+  }
+}

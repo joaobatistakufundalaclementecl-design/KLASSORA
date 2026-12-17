@@ -1,0 +1,2844 @@
+import React, { useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowDownCircle,
+  ArrowUpCircle,
+  Award,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  Copy,
+  DollarSign,
+  Flag,
+  GraduationCap,
+  KeyRound,
+  Landmark,
+  Link2,
+  Lock,
+  MessageCircle,
+  Power,
+  Receipt,
+  RefreshCw,
+  Share2,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import { usePlatform } from '../context/PlatformContext';
+import {
+  OFFICIAL_BANK_ACCOUNTS,
+  OFFICIAL_PLATFORM_PHONE,
+  OFFICIAL_PLATFORM_PHONE_RAW,
+} from '../data/seedData';
+import { Certificate, UserRole } from '../types';
+import {
+  formatDatePt,
+  formatDateTimePt,
+  formatKz,
+  generateVerificationCode,
+  getCourseTotalMinutes,
+  getRoleLabel,
+} from '../utils/format';
+import { CertificateModal } from './CertificateModal';
+import { PlatformQRCode } from './PlatformQRCode';
+
+interface AdminDashboardProps {
+  onOpenCourse: (courseId: string) => void;
+}
+
+const OFFICIAL_SHARED_URL = 'https://ai.studio/apps/c199ce55-8ed1-4de6-a39c-36c1da91f023?fullscreenApplet=true';
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) => {
+  const {
+    state,
+    currentUser,
+    setUserAccountStatus,
+    setUserRole,
+    issueAdminCertificate,
+    deleteCertificate,
+    setCourseStatus,
+    updateCourse,
+    deleteCourse,
+    setBookStatus,
+    deleteBook,
+    getCreatorFinancials,
+    recordPayout,
+    issueWarning,
+    resolveAdminChangeRequest,
+    updateComplaintStatus,
+    seedInitialCatalog,
+    updateSecondPassword,
+    verifySecondPassword,
+    resolveFraudAttempt,
+    platformStatus,
+    setPlatformNeutralized,
+  } = usePlatform();
+
+  const [tab, setTab] = useState<
+    | 'users'
+    | 'fraud'
+    | 'courses'
+    | 'books'
+    | 'finance'
+    | 'withdrawal_fees'
+    | 'certificates'
+    | 'discipline'
+    | 'requests'
+    | 'complaints'
+    | 'logs'
+  >('users');
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [userFilter, setUserFilter] = useState<string>('all');
+  const [busy, setBusy] = useState(false);
+  const [fraudNotesMap, setFraudNotesMap] = useState<Record<string, string>>({});
+  const [fraudVerifiedCheckMap, setFraudVerifiedCheckMap] = useState<Record<string, boolean>>({});
+  const [showNeutralizeModal, setShowNeutralizeModal] = useState(false);
+  const [neutralizeReason, setNeutralizeReason] = useState(
+    'Irregularidade detetada — plataforma temporariamente neutralizada para verificação administrativa.'
+  );
+  const [neutralizeBusy, setNeutralizeBusy] = useState(false);
+
+  // Discipline form state
+  const instructors = state.users.filter((u) => u.role === 'instructor');
+  const [warnInstructorId, setWarnInstructorId] = useState('');
+  const [warnLevel, setWarnLevel] = useState<1 | 2>(1);
+  const [warnReason, setWarnReason] = useState('');
+  const [warnPenalty, setWarnPenalty] = useState('5000');
+
+  // Payout form state
+  const creators = state.users.filter((u) => u.role === 'instructor' || u.role === 'seller');
+  const [payoutRecipientId, setPayoutRecipientId] = useState('');
+  const [payoutAmount, setPayoutAmount] = useState('');
+  const [payoutMethod, setPayoutMethod] = useState('Transferência Bancária IBAN');
+  const [payoutRef, setPayoutRef] = useState('');
+
+  // Inline course price quick edit
+  const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
+  const [editingPriceVal, setEditingPriceVal] = useState('');
+
+  // Invite modal state (Principal Admin)
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  // Certificate creator modal & preview state (Principal Admin)
+  const [showCertModal, setShowCertModal] = useState(false);
+  const [certRecipientId, setCertRecipientId] = useState('');
+  const [certStudentName, setCertStudentName] = useState('');
+  const [certCourseId, setCertCourseId] = useState('custom');
+  const [certCourseTitle, setCertCourseTitle] = useState('');
+  const [certInstructorName, setCertInstructorName] = useState('KLASSORA · Administração Principal');
+  const [certTotalHours, setCertTotalHours] = useState('12');
+  const [certCode, setCertCode] = useState('');
+  const [certNotifyUser, setCertNotifyUser] = useState(true);
+  const [certSubmitting, setCertSubmitting] = useState(false);
+  const [previewCert, setPreviewCert] = useState<Certificate | null>(null);
+
+  // Security / 2nd Password state (Principal Admin)
+  const [showSecurityModal, setShowSecurityModal] = useState(false);
+  const [secCurrentPin, setSecCurrentPin] = useState('');
+  const [secNewPin, setSecNewPin] = useState('');
+  const [secConfirmPin, setSecConfirmPin] = useState('');
+  const [secError, setSecError] = useState<string | null>(null);
+  const [secSaving, setSecSaving] = useState(false);
+
+  const [pendingProtectedAction, setPendingProtectedAction] = useState<{
+    label: string;
+    details: string;
+    run: () => Promise<void>;
+  } | null>(null);
+  const [pinPromptValue, setPinPromptValue] = useState('');
+  const [pinPromptError, setPinPromptError] = useState<string | null>(null);
+  const [pinVerifying, setPinVerifying] = useState(false);
+  const [rememberUnlock, setRememberUnlock] = useState(false);
+  const [unlockedUntil, setUnlockedUntil] = useState(0);
+
+  if (!currentUser || (currentUser.role !== 'main_admin' && currentUser.role !== 'aux_admin')) {
+    return null;
+  }
+
+  const isMainAdmin = currentUser.role === 'main_admin';
+  const hasSecondPassword = Boolean(currentUser.secondPassword);
+  const effectiveWarnInstructorId = warnInstructorId || instructors[0]?.id || '';
+  const effectivePayoutRecipientId = payoutRecipientId || creators[0]?.id || '';
+
+  const notify = (msg: string) => {
+    setFeedback(msg);
+    window.setTimeout(() => setFeedback(null), 4500);
+  };
+
+  const openSecurityModal = () => {
+    setSecCurrentPin('');
+    setSecNewPin('');
+    setSecConfirmPin('');
+    setSecError(null);
+    setShowSecurityModal(true);
+  };
+
+  const handleSaveSecurityPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSecError(null);
+    if (hasSecondPassword && !secCurrentPin.trim()) {
+      setSecError('Introduza a 2.ª palavra-passe atual para confirmar.');
+      return;
+    }
+    if (secNewPin.trim().length < 4) {
+      setSecError('A nova 2.ª palavra-passe deve ter pelo menos 4 caracteres.');
+      return;
+    }
+    if (secNewPin.trim() !== secConfirmPin.trim()) {
+      setSecError('A confirmação não coincide com a nova 2.ª palavra-passe.');
+      return;
+    }
+    setSecSaving(true);
+    const res = await updateSecondPassword(
+      secNewPin,
+      hasSecondPassword ? secCurrentPin : undefined
+    );
+    setSecSaving(false);
+    if (!res.ok) {
+      setSecError(res.message);
+      return;
+    }
+    setUnlockedUntil(0);
+    setShowSecurityModal(false);
+    notify(res.message);
+  };
+
+  const requirePinConfirmation = async (
+    label: string,
+    details: string,
+    action: () => Promise<void>
+  ) => {
+    if (!isMainAdmin || !currentUser.secondPassword || Date.now() < unlockedUntil) {
+      await action();
+      return;
+    }
+    setPinPromptValue('');
+    setPinPromptError(null);
+    setRememberUnlock(false);
+    setPendingProtectedAction({ label, details, run: action });
+  };
+
+  const handleConfirmProtectedAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingProtectedAction) return;
+    if (!pinPromptValue.trim()) {
+      setPinPromptError('Introduza a sua 2.ª palavra-passe.');
+      return;
+    }
+    setPinVerifying(true);
+    setPinPromptError(null);
+    const valid = await verifySecondPassword(pinPromptValue);
+    if (!valid) {
+      setPinVerifying(false);
+      setPinPromptError('2.ª palavra-passe incorreta. Tente novamente.');
+      return;
+    }
+    if (rememberUnlock) {
+      setUnlockedUntil(Date.now() + 10 * 60 * 1000);
+    }
+    const actionToRun = pendingProtectedAction.run;
+    setPendingProtectedAction(null);
+    setPinPromptValue('');
+    setPinVerifying(false);
+    await actionToRun();
+  };
+
+  const totalGrossKz = state.orders.reduce((acc, o) => acc + o.grossAmountKz, 0);
+  const totalCommissionKz = state.orders.reduce((acc, o) => acc + o.platformCommissionKz, 0);
+  const totalWithdrawalCount = state.withdrawals.length;
+  const totalWithdrawalFeesKz = state.withdrawals.reduce((acc, w) => acc + w.adminFeeKz, 0);
+  const totalWithdrawalGrossKz = state.withdrawals.reduce((acc, w) => acc + w.grossAmountKz, 0);
+  const totalWithdrawalNetKz = state.withdrawals.reduce((acc, w) => acc + w.netAmountKz, 0);
+  const pendingRequestsCount = state.adminRequests.filter((r) => r.status === 'pending').length;
+  const openComplaintsCount = state.complaints.filter((c) => c.status !== 'resolved').length;
+  const pendingCoursesCount = state.courses.filter((c) => c.status === 'pending_approval').length;
+  const pendingFraudCount = state.fraudAttempts.filter((f) => f.status === 'pending_review').length;
+  const auxAdmins = state.users.filter((u) => u.role === 'aux_admin');
+
+  const filteredUsers = state.users.filter((u) => {
+    if (userFilter === 'all') return true;
+    return u.role === userFilter;
+  });
+
+  const handleIssueWarning = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!effectiveWarnInstructorId) {
+      notify('Selecione um formador válido.');
+      return;
+    }
+    setBusy(true);
+    const res = await issueWarning({
+      instructorId: effectiveWarnInstructorId,
+      infractionLevel: warnLevel,
+      reason: warnReason,
+      penaltyAmountKz: warnLevel === 2 ? Number(warnPenalty) : 0,
+    });
+    setBusy(false);
+    notify(res.message);
+    if (res.ok) setWarnReason('');
+  };
+
+  const handleRecordPayout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!effectivePayoutRecipientId) {
+      notify('Selecione um formador ou vendedor válido.');
+      return;
+    }
+    const recipient = creators.find((c) => c.id === effectivePayoutRecipientId);
+    await requirePinConfirmation(
+      'Confirmar Liquidação Financeira',
+      `Registar pagamento de ${formatKz(Number(payoutAmount) || 0)} para ${recipient?.name || 'criador selecionado'}.`,
+      async () => {
+        setBusy(true);
+        const res = await recordPayout({
+          recipientId: effectivePayoutRecipientId,
+          amountKz: Number(payoutAmount),
+          method: payoutMethod,
+          reference: payoutRef,
+        });
+        setBusy(false);
+        notify(res.message);
+        if (res.ok) {
+          setPayoutAmount('');
+          setPayoutRef('');
+        }
+      }
+    );
+  };
+
+  const handleSeedCatalog = async () => {
+    setBusy(true);
+    const res = await seedInitialCatalog();
+    setBusy(false);
+    notify(res.message);
+  };
+
+  const platformInviteUrl =
+    typeof window !== 'undefined' &&
+    !window.location.hostname.includes('ais-dev-') &&
+    !window.location.hostname.includes('ais-pre-') &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
+      ? window.location.origin
+      : OFFICIAL_SHARED_URL;
+
+  const inviteMessage = `Olá! Foste convidado(a) para a plataforma KLASSORA.\n\nAcede ao site oficial aqui:\n${platformInviteUrl}\n\nBasta clicar para entrar ou criar a tua conta diretamente com a tua conta Google.\nContacto / WhatsApp Oficial: ${OFFICIAL_PLATFORM_PHONE}`;
+
+  const copyToClipboard = async (text: string, field: string) => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('Clipboard API indisponível');
+      }
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setCopiedField(field);
+    window.setTimeout(() => {
+      setCopiedField((prev) => (prev === field ? null : prev));
+    }, 2500);
+  };
+
+  const handleNativeShare = async () => {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return;
+    try {
+      await navigator.share({
+        title: 'KLASSORA · Educação e Livros Digitais',
+        text: inviteMessage,
+        url: platformInviteUrl,
+      });
+    } catch {
+      // Ignora cancelamento do utilizador
+    }
+  };
+
+  const openCreateCertModal = (preselectedUserId?: string) => {
+    const defaultUser =
+      (preselectedUserId && state.users.find((u) => u.id === preselectedUserId)) ||
+      state.users.find((u) => u.role === 'student') ||
+      state.users.find((u) => u.id !== currentUser.id) ||
+      state.users[0];
+
+    const defaultCourse = state.courses[0];
+    setCertRecipientId(defaultUser?.id || '');
+    setCertStudentName(defaultUser?.name || '');
+    if (defaultCourse) {
+      setCertCourseId(defaultCourse.id);
+      setCertCourseTitle(defaultCourse.title);
+      setCertInstructorName(defaultCourse.instructorName || 'KLASSORA · Administração Principal');
+      setCertTotalHours(String(Math.max(1, Math.round(getCourseTotalMinutes(defaultCourse.modules) / 60))));
+    } else {
+      setCertCourseId('custom');
+      setCertCourseTitle('');
+      setCertInstructorName('KLASSORA · Administração Principal');
+      setCertTotalHours('12');
+    }
+    setCertCode(generateVerificationCode());
+    setCertNotifyUser(true);
+    setShowCertModal(true);
+  };
+
+  const handleCertCourseChange = (nextCourseId: string) => {
+    setCertCourseId(nextCourseId);
+    if (nextCourseId === 'custom') {
+      setCertCourseTitle('');
+      setCertInstructorName('KLASSORA · Administração Principal');
+      return;
+    }
+    const found = state.courses.find((c) => c.id === nextCourseId);
+    if (found) {
+      setCertCourseTitle(found.title);
+      setCertInstructorName(found.instructorName || 'KLASSORA · Administração Principal');
+      setCertTotalHours(String(Math.max(1, Math.round(getCourseTotalMinutes(found.modules) / 60))));
+    }
+  };
+
+  const handleCreateCertificate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await requirePinConfirmation(
+      'Emitir e Enviar Certificado',
+      `Emitir certificado oficial para ${certStudentName || 'o destinatário selecionado'} (${certCourseTitle || 'curso'}).`,
+      async () => {
+        setCertSubmitting(true);
+        const res = await issueAdminCertificate({
+          recipientId: certRecipientId,
+          studentName: certStudentName,
+          courseId: certCourseId === 'custom' ? undefined : certCourseId,
+          courseTitle: certCourseTitle,
+          instructorName: certInstructorName,
+          totalHours: Number(certTotalHours) || 1,
+          verificationCode: certCode,
+          sendNotificationMessage: certNotifyUser,
+        });
+        setCertSubmitting(false);
+        notify(res.message);
+        if (res.ok) {
+          setShowCertModal(false);
+          setTab('certificates');
+        }
+      }
+    );
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 pb-6">
+        <div className="space-y-1">
+          <p className="text-xs font-medium text-[#0F766E]">
+            {isMainAdmin
+              ? 'Administração Principal · Controlo Total'
+              : 'Administração Auxiliar · Moderação e Pedidos'}
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
+            Painel Administrativo KLASSORA
+          </h1>
+          <p className="text-sm text-slate-600">
+            {isMainAdmin
+              ? 'Aprova alterações críticas, gere utilizadores, cursos, livros, comissões e disciplina.'
+              : 'Gere moderação diária. Alterações críticas são enviadas para aprovação do Administrador Principal.'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {isMainAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => openCreateCertModal()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg transition-colors cursor-pointer"
+              >
+                <Award className="w-4 h-4" />
+                Criar Certificado
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCopiedField(null);
+                  setShowInviteModal(true);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                Convidar
+              </button>
+              <button
+                type="button"
+                onClick={openSecurityModal}
+                className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  hasSecondPassword
+                    ? 'text-slate-700 bg-white hover:bg-slate-50 border-slate-300'
+                    : 'text-amber-900 bg-amber-50 hover:bg-amber-100 border-amber-300'
+                }`}
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{hasSecondPassword ? 'Segurança (2.ª Senha)' : 'Ativar 2.ª Senha'}</span>
+              </button>
+              {platformStatus.isNeutralized ? (
+                <button
+                  type="button"
+                  disabled={neutralizeBusy}
+                  onClick={() =>
+                    requirePinConfirmation(
+                      'Ligar Plataforma de Volta',
+                      'Restabelecer o acesso normal a todos os alunos, formadores, vendedores e visitantes da KLASSORA.',
+                      async () => {
+                        setNeutralizeBusy(true);
+                        const res = await setPlatformNeutralized(false);
+                        setNeutralizeBusy(false);
+                        notify(res.message);
+                      }
+                    )
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Power className="w-4 h-4" />
+                  <span>{neutralizeBusy ? 'A ligar...' : 'Ligar Plataforma de Volta'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowNeutralizeModal(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  <ShieldOff className="w-4 h-4" />
+                  <span>Neutralizar Plataforma</span>
+                </button>
+              )}
+            </>
+          )}
+          {isMainAdmin && state.courses.length === 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSeedCatalog}
+              className="px-4 py-2 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              Publicar Catálogo Inicial
+            </button>
+          )}
+          <div className="text-xs text-slate-500">
+            Sessão: <strong className="text-slate-900">{currentUser.name}</strong>
+          </div>
+        </div>
+      </div>
+
+      {isMainAdmin && platformStatus.isNeutralized && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-xl bg-red-50 border-2 border-red-300">
+          <div className="flex items-start gap-3">
+            <ShieldOff className="w-6 h-6 text-red-700 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs text-red-950">
+              <p className="font-bold text-sm">
+                Plataforma Inteira Neutralizada Manualmente
+              </p>
+              <p className="text-red-900">
+                Todos os utilizadores e visitantes estão bloqueados neste momento. Motivo registado:{' '}
+                <strong>{platformStatus.neutralizedReason || 'Intervenção administrativa.'}</strong>
+                {platformStatus.neutralizedAt && (
+                  <span className="block text-red-700 mt-0.5">
+                    Desativada em {formatDateTimePt(platformStatus.neutralizedAt)}
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={neutralizeBusy}
+            onClick={() =>
+              requirePinConfirmation(
+                'Ligar Plataforma de Volta',
+                'Restabelecer o acesso normal a todos os alunos, formadores, vendedores e visitantes da KLASSORA.',
+                async () => {
+                  setNeutralizeBusy(true);
+                  const res = await setPlatformNeutralized(false);
+                  setNeutralizeBusy(false);
+                  notify(res.message);
+                }
+              )
+            }
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg shrink-0 cursor-pointer"
+          >
+            <Power className="w-4 h-4" />
+            <span>{neutralizeBusy ? 'A ligar...' : 'Ligar Plataforma de Volta'}</span>
+          </button>
+        </div>
+      )}
+
+      {isMainAdmin && !hasSecondPassword && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-amber-50 border border-amber-200">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 text-xs text-amber-950">
+              <p className="font-bold text-sm">Reforce a proteção da conta de Administrador Principal</p>
+              <p className="text-amber-900">
+                Defina uma 2.ª palavra-passe (PIN) para exigir confirmação antes de promover administradores auxiliares, emitir certificados, confirmar pagamentos ou apagar registos.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={openSecurityModal}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg shrink-0 cursor-pointer"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Definir 2.ª Senha Agora</span>
+          </button>
+        </div>
+      )}
+
+      {isMainAdmin && pendingFraudCount > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-red-50 border border-red-200">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 text-xs text-red-950">
+              <p className="font-bold text-sm">
+                Alerta: {pendingFraudCount} conta(s) suspensa(s) por Tentativa de Golpe
+              </p>
+              <p className="text-red-900">
+                Utilizadores erraram a palavra-passe 2 vezes consecutivas. Comprove a titularidade no espaço Tentativa de Golpe antes de liberar a conta.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab('fraud')}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg shrink-0 cursor-pointer"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>Ver Tentativa de Golpe</span>
+          </button>
+        </div>
+      )}
+
+      {feedback && (
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-900">
+          {feedback}
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Utilizadores Registados</p>
+          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+            {state.users.length}
+          </p>
+          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+            {pendingCoursesCount} curso(s) a aguardar aprovação
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Volume Total de Vendas</p>
+          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+            {formatKz(totalGrossKz)}
+          </p>
+          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+            {state.orders.length} transação(ões)
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Comissões de Vendas (20%)</p>
+          <p className="text-2xl font-bold text-[#0F766E] tabular-nums mt-1">
+            {formatKz(totalCommissionKz)}
+          </p>
+          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+            Sobre cursos e livros vendidos
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setTab('withdrawal_fees')}
+          className="text-left bg-amber-50/70 hover:bg-amber-50 border border-amber-200 rounded-xl p-4 transition-colors cursor-pointer"
+        >
+          <p className="text-xs font-medium text-amber-900">Taxas Adm. Levantamento (20%)</p>
+          <p className="text-2xl font-bold text-amber-950 tabular-nums mt-1">
+            {formatKz(totalWithdrawalFeesKz)}
+          </p>
+          <p className="text-xs font-semibold text-amber-800 mt-0.5 tabular-nums">
+            {totalWithdrawalCount} taxa(s) / levantamento(s)
+          </p>
+        </button>
+        <div className="bg-white border border-slate-200 rounded-xl p-4 col-span-2 md:col-span-1">
+          <p className="text-xs text-slate-500">Aprovações & Denúncias</p>
+          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+            {pendingRequestsCount} / {openComplaintsCount}
+          </p>
+          <p className="text-xs text-slate-500 mt-0.5">Pedidos pendentes / Ocorrências</p>
+        </div>
+      </div>
+
+      {/* Navigation Tabs */}
+      <div className="flex items-center gap-1.5 p-1.5 bg-slate-100 rounded-lg overflow-x-auto">
+        {(
+          [
+            { id: 'users', label: 'Utilizadores', icon: Users },
+            ...(isMainAdmin
+              ? [
+                  {
+                    id: 'fraud' as const,
+                    label: `Tentativa de Golpe (${pendingFraudCount})`,
+                    icon: ShieldAlert,
+                  },
+                ]
+              : []),
+            { id: 'courses', label: `Cursos (${state.courses.length})`, icon: GraduationCap },
+            { id: 'books', label: `Livros (${state.books.length})`, icon: BookOpen },
+            { id: 'finance', label: 'Finanças e Pagamentos', icon: DollarSign },
+            {
+              id: 'withdrawal_fees',
+              label: `Taxas Administrativas (${totalWithdrawalCount})`,
+              icon: Receipt,
+            },
+            { id: 'certificates', label: `Certificados (${state.certificates.length})`, icon: Award },
+            { id: 'discipline', label: 'Disciplina Formadores', icon: AlertTriangle },
+            { id: 'requests', label: `Pedidos (${pendingRequestsCount})`, icon: ShieldCheck },
+            { id: 'complaints', label: `Denúncias (${openComplaintsCount})`, icon: Flag },
+            { id: 'logs', label: 'Atividades e Histórico', icon: Activity },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === item.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* TAB: USERS */}
+      {tab === 'users' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden space-y-4">
+          <div className="px-5 pt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h2 className="text-base font-bold text-slate-900">
+              Gestão de Alunos, Formadores, Vendedores e Administradores
+            </h2>
+            <select
+              value={userFilter}
+              onChange={(e) => setUserFilter(e.target.value)}
+              className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="all">Todos os perfis</option>
+              <option value="student">Alunos</option>
+              <option value="instructor">Formadores</option>
+              <option value="seller">Vendedores de Livros</option>
+              <option value="aux_admin">Administradores Auxiliares</option>
+              <option value="main_admin">Administrador Principal</option>
+            </select>
+          </div>
+
+          {isMainAdmin && (
+            <div className="mx-5 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-xs font-bold text-slate-900">
+                  Administradores Auxiliares Ativos: {auxAdmins.length}
+                </p>
+                <p className="text-xs text-slate-600">
+                  Como Administrador Principal, decide livremente quantos administradores auxiliares deseja ter na plataforma, promovendo ou despromovendo qualquer utilizador abaixo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUserFilter(userFilter === 'aux_admin' ? 'all' : 'aux_admin')}
+                className="px-3 py-1.5 text-xs font-semibold text-[#0F766E] bg-white border border-slate-300 hover:bg-slate-100 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {userFilter === 'aux_admin' ? 'Mostrar Todos' : `Ver Adm. Auxiliares (${auxAdmins.length})`}
+              </button>
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-y border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4">Nome</th>
+                  <th className="py-3 px-4">Perfil</th>
+                  <th className="py-3 px-4">Contacto</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredUsers.map((u) => (
+                  <tr key={u.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4">
+                      <p className="font-medium text-slate-900">{u.name}</p>
+                      <p className="text-xs text-slate-500">{u.email || u.phone}</p>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-700">
+                      {isMainAdmin && u.id !== currentUser.id && u.role !== 'main_admin' ? (
+                        <select
+                          aria-label={`Alterar perfil de ${u.name}`}
+                          value={u.role}
+                          onChange={async (e) => {
+                            const nextRole = e.target.value as UserRole;
+                            await requirePinConfirmation(
+                              'Alterar Perfil de Utilizador',
+                              `Alterar o perfil de ${u.name} para ${getRoleLabel(nextRole)}.`,
+                              async () => {
+                                const res = await setUserRole(u.id, nextRole);
+                                notify(res.message);
+                              }
+                            );
+                          }}
+                          className="px-2 py-1 text-xs bg-white border border-slate-300 rounded-md"
+                        >
+                          <option value="student">Aluno</option>
+                          <option value="instructor">Formador</option>
+                          <option value="seller">Vendedor de Livros</option>
+                          <option value="aux_admin">Administrador Auxiliar</option>
+                        </select>
+                      ) : (
+                        getRoleLabel(u.role)
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-xs font-mono text-slate-600 tabular-nums">
+                      {u.phone}
+                    </td>
+                    <td className="py-3 px-4 text-xs">
+                      {u.status === 'active' ? (
+                        <span className="font-semibold text-[#0F766E]">Ativa</span>
+                      ) : (
+                        <span className="font-semibold text-red-700">Suspensa</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {isMainAdmin && u.id !== currentUser.id && u.role !== 'main_admin' && (
+                          u.role === 'aux_admin' ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                requirePinConfirmation(
+                                  'Despromover Administrador Auxiliar',
+                                  `Retirar permissões de Administrador Auxiliar de ${u.name}.`,
+                                  async () => {
+                                    const res = await setUserRole(u.id, 'student');
+                                    notify(
+                                      res.ok
+                                        ? `${u.name} foi despromovido(a) de Administrador Auxiliar.`
+                                        : res.message
+                                    );
+                                  }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg cursor-pointer"
+                            >
+                              <ArrowDownCircle className="w-3.5 h-3.5" />
+                              <span>Despromover Adm. Auxiliar</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                requirePinConfirmation(
+                                  'Promover a Administrador Auxiliar',
+                                  `Conceder acesso de Administrador Auxiliar a ${u.name}.`,
+                                  async () => {
+                                    const res = await setUserRole(u.id, 'aux_admin');
+                                    notify(
+                                      res.ok
+                                        ? `${u.name} foi promovido(a) a Administrador Auxiliar.`
+                                        : res.message
+                                    );
+                                  }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                            >
+                              <ArrowUpCircle className="w-3.5 h-3.5" />
+                              <span>Promover Adm. Auxiliar</span>
+                            </button>
+                          )
+                        )}
+                        {isMainAdmin &&
+                          state.fraudAttempts.some(
+                            (f) => f.userId === u.id && f.status === 'pending_review'
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={() => setTab('fraud')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-800 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer"
+                            >
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                              <span>Verificar Titular</span>
+                            </button>
+                          )}
+                        {u.role !== 'main_admin' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const hasPendingFraud = state.fraudAttempts.some(
+                                (f) => f.userId === u.id && f.status === 'pending_review'
+                              );
+                              if (isMainAdmin && u.status === 'suspended' && hasPendingFraud) {
+                                setTab('fraud');
+                                notify(
+                                  `A conta de ${u.name} foi suspensa por tentativa de golpe. Comprove a titularidade neste separador antes de liberar.`
+                                );
+                                return;
+                              }
+                              const nextStatus = u.status === 'active' ? 'suspended' : 'active';
+                              const runStatusChange = async () => {
+                                const res = await setUserAccountStatus(
+                                  u.id,
+                                  nextStatus,
+                                  nextStatus === 'suspended'
+                                    ? 'Suspensão preventiva aplicada pela administração.'
+                                    : undefined
+                                );
+                                notify(res.message);
+                              };
+                              if (isMainAdmin) {
+                                void requirePinConfirmation(
+                                  nextStatus === 'suspended'
+                                    ? 'Suspender Conta de Utilizador'
+                                    : 'Reativar Conta de Utilizador',
+                                  `${nextStatus === 'suspended' ? 'Suspender' : 'Reativar'} a conta de ${u.name}.`,
+                                  runStatusChange
+                                );
+                              } else {
+                                void runStatusChange();
+                              }
+                            }}
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                              u.status === 'active'
+                                ? 'text-red-700 bg-red-50 hover:bg-red-100'
+                                : 'text-[#0F766E] bg-emerald-50 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {u.status === 'active'
+                              ? isMainAdmin
+                                ? 'Suspender'
+                                : 'Pedir Suspensão'
+                              : isMainAdmin
+                              ? 'Reativar'
+                              : 'Pedir Reativação'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: COURSES */}
+      {tab === 'courses' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200">
+            <h2 className="text-base font-bold text-slate-900">
+              Aprovar, Editar ou Remover Cursos
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4">Curso</th>
+                  <th className="py-3 px-4">Formador</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Preço (Kz)</th>
+                  <th className="py-3 px-4 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {state.courses.map((c) => (
+                  <tr key={c.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCourse(c.id)}
+                        className="font-medium text-slate-900 hover:text-[#0F766E] text-left cursor-pointer"
+                      >
+                        {c.title}
+                      </button>
+                      <p className="text-xs text-slate-500">{c.category}</p>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-700">{c.instructorName}</td>
+                    <td className="py-3 px-4 text-xs">
+                      {c.status === 'published' && (
+                        <span className="font-semibold text-[#0F766E]">Publicado</span>
+                      )}
+                      {c.status === 'pending_approval' && (
+                        <span className="font-semibold text-amber-700">Aguarda Aprovação</span>
+                      )}
+                      {c.status === 'archived' && (
+                        <span className="font-semibold text-slate-500">Arquivado</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums font-semibold">
+                      {editingPriceId === c.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <input
+                            type="number"
+                            value={editingPriceVal}
+                            onChange={(e) => setEditingPriceVal(e.target.value)}
+                            className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await updateCourse(c.id, {
+                                priceKz: Number(editingPriceVal),
+                              });
+                              setEditingPriceId(null);
+                              notify(res.message);
+                            }}
+                            className="px-2 py-1 text-xs bg-[#0F766E] text-white rounded cursor-pointer"
+                          >
+                            OK
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPriceId(c.id);
+                            setEditingPriceVal(String(c.priceKz));
+                          }}
+                          className="hover:text-[#0F766E] cursor-pointer"
+                        >
+                          {formatKz(c.priceKz)}
+                        </button>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        {c.status !== 'published' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await setCourseStatus(c.id, 'published');
+                              notify(res.ok ? `Curso "${c.title}" aprovado e publicado.` : res.message);
+                            }}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] rounded-lg cursor-pointer"
+                          >
+                            Aprovar
+                          </button>
+                        )}
+                        {c.status === 'published' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await setCourseStatus(c.id, 'archived');
+                              notify(res.message);
+                            }}
+                            className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg cursor-pointer"
+                          >
+                            Arquivar
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const runDelete = async () => {
+                              const res = await deleteCourse(
+                                c.id,
+                                'Remoção administrativa solicitada.'
+                              );
+                              notify(res.message);
+                            };
+                            if (isMainAdmin) {
+                              void requirePinConfirmation(
+                                'Remover Curso da Plataforma',
+                                `Apagar permanentemente o curso "${c.title}".`,
+                                runDelete
+                              );
+                            } else {
+                              void runDelete();
+                            }
+                          }}
+                          aria-label="Remover curso"
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: BOOKS */}
+      {tab === 'books' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200">
+            <h2 className="text-base font-bold text-slate-900">Gestão de Livros Publicados</h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4">Livro</th>
+                  <th className="py-3 px-4">Vendedor</th>
+                  <th className="py-3 px-4">Formato</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Preço</th>
+                  <th className="py-3 px-4 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {state.books.map((b) => (
+                  <tr key={b.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4">
+                      <p className="font-medium text-slate-900">{b.title}</p>
+                      <p className="text-xs text-slate-500">Autor: {b.author}</p>
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-700">{b.sellerName}</td>
+                    <td className="py-3 px-4 text-xs text-slate-600">{b.format}</td>
+                    <td className="py-3 px-4 text-xs font-semibold">
+                      {b.status === 'published' ? (
+                        <span className="text-[#0F766E]">Publicado</span>
+                      ) : (
+                        <span className="text-slate-500">Arquivado</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right font-semibold tabular-nums">
+                      {formatKz(b.priceKz)}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await setBookStatus(
+                              b.id,
+                              b.status === 'published' ? 'archived' : 'published'
+                            );
+                            notify(res.message);
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg cursor-pointer"
+                        >
+                          {b.status === 'published' ? 'Arquivar' : 'Publicar'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const runDeleteBook = async () => {
+                              const res = await deleteBook(b.id, 'Remoção administrativa de livro.');
+                              notify(res.message);
+                            };
+                            if (isMainAdmin) {
+                              void requirePinConfirmation(
+                                'Remover Livro da Plataforma',
+                                `Apagar permanentemente o livro "${b.title}".`,
+                                runDeleteBook
+                              );
+                            } else {
+                              void runDeleteBook();
+                            }
+                          }}
+                          aria-label="Remover livro"
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: FINANCE & PAYOUTS */}
+      {tab === 'finance' && (
+        <div className="space-y-6">
+          {/* Official Platform Bank Accounts & Support Line */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <Landmark className="w-5 h-5 text-[#0F766E]" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Contas Bancárias Oficiais da Plataforma
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Titular oficial: <strong className="text-slate-900">{OFFICIAL_BANK_ACCOUNTS.accountHolder}</strong>
+                  </p>
+                </div>
+              </div>
+              <a
+                href={`https://wa.me/${OFFICIAL_PLATFORM_PHONE_RAW}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors self-start sm:self-auto"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>WhatsApp Oficial: {OFFICIAL_PLATFORM_PHONE}</span>
+              </a>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {OFFICIAL_BANK_ACCOUNTS.accounts.map((acc) => (
+                <div
+                  key={acc.shortName}
+                  className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5"
+                >
+                  <p className="text-sm font-bold text-slate-900">{acc.bank}</p>
+                  <div className="flex items-center justify-between gap-2 text-xs bg-white border border-slate-200 rounded-lg px-3 py-2">
+                    <span className="text-slate-600">
+                      Conta: <strong className="font-mono text-slate-900">{acc.accountNumber}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(acc.accountNumber, `adm-acc-${acc.shortName}`)}
+                      className="inline-flex items-center gap-1 font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
+                    >
+                      {copiedField === `adm-acc-${acc.shortName}` ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copiar</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs bg-white border border-slate-200 rounded-lg px-3 py-2">
+                    <span className="text-slate-600 truncate">
+                      IBAN: <strong className="font-mono text-slate-900">{acc.iban}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(acc.iban, `adm-iban-${acc.shortName}`)}
+                      className="inline-flex items-center gap-1 font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
+                    >
+                      {copiedField === `adm-iban-${acc.shortName}` ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copiar</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Payout Registration Form */}
+          <form
+            onSubmit={handleRecordPayout}
+            className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+          >
+            <h2 className="text-base font-bold text-slate-900">
+              Registar e Confirmar Pagamento a Formador / Vendedor
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Formador / Vendedor
+                </label>
+                <select
+                  value={effectivePayoutRecipientId}
+                  onChange={(e) => setPayoutRecipientId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                >
+                  {creators.length === 0 ? (
+                    <option value="">Sem formadores/vendedores registados</option>
+                  ) : (
+                    creators.map((c) => {
+                      const fin = getCreatorFinancials(c.id);
+                      return (
+                        <option key={c.id} value={c.id}>
+                          {c.name} (Saldo: {formatKz(fin.availableBalanceKz)})
+                        </option>
+                      );
+                    })
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Valor a Pagar (Kz)
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={payoutAmount}
+                  onChange={(e) => setPayoutAmount(e.target.value)}
+                  placeholder="Ex: 15000"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Método</label>
+                <input
+                  type="text"
+                  required
+                  value={payoutMethod}
+                  onChange={(e) => setPayoutMethod(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Referência Comprovativo
+                </label>
+                <input
+                  type="text"
+                  value={payoutRef}
+                  onChange={(e) => setPayoutRef(e.target.value)}
+                  placeholder="LIQ-2026-..."
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+            >
+              {isMainAdmin
+                ? 'Confirmar Liquidação'
+                : 'Submeter Pedido de Liquidação ao Admin Principal'}
+            </button>
+          </form>
+
+          {/* All Orders & 20% Commission Ledger */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-base font-bold text-slate-900">
+                Compras Registadas e Comissões (20% KLASSORA / 80% Criador)
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Referência</th>
+                    <th className="py-3 px-4">Item</th>
+                    <th className="py-3 px-4">Comprador</th>
+                    <th className="py-3 px-4">Criador</th>
+                    <th className="py-3 px-4 text-right">Bruto</th>
+                    <th className="py-3 px-4 text-right">Comissão 20%</th>
+                    <th className="py-3 px-4 text-right">Líquido 80%</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {state.orders.map((o) => (
+                    <tr key={o.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-4 font-mono text-xs tabular-nums">
+                        {o.paymentReference}
+                      </td>
+                      <td className="py-3 px-4 font-medium text-slate-900">{o.itemTitle}</td>
+                      <td className="py-3 px-4 text-xs text-slate-600">{o.buyerName}</td>
+                      <td className="py-3 px-4 text-xs text-slate-600">{o.sellerName}</td>
+                      <td className="py-3 px-4 text-right tabular-nums">
+                        {formatKz(o.grossAmountKz)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-semibold text-[#0F766E] tabular-nums">
+                        {formatKz(o.platformCommissionKz)}
+                      </td>
+                      <td className="py-3 px-4 text-right tabular-nums">
+                        {formatKz(o.sellerNetKz)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-amber-950">
+                Taxas Administrativas de Levantamento (20%)
+              </h3>
+              <p className="text-xs text-amber-900">
+                Já ocorreram <strong className="tabular-nums">{totalWithdrawalCount}</strong> levantamento(s) com desconto automático de 20%, somando{' '}
+                <strong className="tabular-nums">{formatKz(totalWithdrawalFeesKz)}</strong> em taxas administrativas.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('withdrawal_fees')}
+              className="px-4 py-2 text-xs font-semibold text-white bg-amber-800 hover:bg-amber-900 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Abrir Painel de Taxas ({totalWithdrawalCount})
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: WITHDRAWAL ADMINISTRATIVE FEES (20%) */}
+      {tab === 'withdrawal_fees' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Receipt className="w-5 h-5 text-[#0F766E]" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Painel de Taxas Administrativas de Levantamento (20%)
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Controlo automático de todos os levantamentos efetuados por alunos, formadores e vendedores na plataforma, com registo da taxa administrativa de 20% descontada e do saldo restante de cada conta.
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-[#0F766E] bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg self-start sm:self-auto">
+                Regra Automática: 20% por levantamento
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200">
+                <p className="text-xs font-medium text-amber-900">
+                  Quantas Taxas Adm. Já Houve
+                </p>
+                <p className="text-2xl font-bold text-amber-950 tabular-nums mt-1">
+                  {totalWithdrawalCount}
+                </p>
+                <p className="text-xs text-amber-800 mt-0.5">
+                  Levantamentos com taxa de 20%
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
+                <p className="text-xs font-medium text-emerald-900">
+                  Total Arrecadado em Taxas (20%)
+                </p>
+                <p className="text-2xl font-bold text-[#0F766E] tabular-nums mt-1">
+                  {formatKz(totalWithdrawalFeesKz)}
+                </p>
+                <p className="text-xs text-emerald-800 mt-0.5">Receita administrativa automática</p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-xs text-slate-500">Valor Bruto Solicitado</p>
+                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+                  {formatKz(totalWithdrawalGrossKz)}
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">Total movimentado pelos utilizadores</p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-xs text-slate-500">Valor Líquido Entregue (80%)</p>
+                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+                  {formatKz(totalWithdrawalNetKz)}
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">Após desconto de 20%</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Registo Completo de Taxas de Levantamento ({totalWithdrawalCount})
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Referência</th>
+                    <th className="py-3 px-4">Utilizador / Perfil</th>
+                    <th className="py-3 px-4">Método / Destino</th>
+                    <th className="py-3 px-4">Data / Hora</th>
+                    <th className="py-3 px-4 text-right">Saldo Antes</th>
+                    <th className="py-3 px-4 text-right">Levantado</th>
+                    <th className="py-3 px-4 text-right">Taxa Adm. (20%)</th>
+                    <th className="py-3 px-4 text-right">Líquido (80%)</th>
+                    <th className="py-3 px-4 text-right">Saldo Restante</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {state.withdrawals.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-10 text-center text-slate-500">
+                        Ainda não houve nenhum levantamento efetuado pelos utilizadores. Quando um aluno, formador ou vendedor levantar saldo, a taxa administrativa de 20% aparecerá automaticamente aqui.
+                      </td>
+                    </tr>
+                  ) : (
+                    state.withdrawals.map((w) => (
+                      <tr key={w.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 whitespace-nowrap">
+                          {w.reference}
+                        </td>
+                        <td className="py-3 px-4">
+                          <p className="font-medium text-slate-900 text-xs">{w.userName}</p>
+                          <p className="text-[11px] text-slate-500">{getRoleLabel(w.userRole)}</p>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700">
+                          <span className="font-medium text-slate-900">{w.method}</span>
+                          <span className="block font-mono text-[11px] text-slate-500">
+                            {w.destination}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                          {formatDateTimePt(w.createdAt)}
+                        </td>
+                        <td className="py-3 px-4 text-right text-xs text-slate-600 tabular-nums">
+                          {formatKz(w.balanceBeforeKz)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
+                          {formatKz(w.grossAmountKz)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-amber-800 tabular-nums">
+                          {formatKz(w.adminFeeKz)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold text-[#0F766E] tabular-nums">
+                          {formatKz(w.netAmountKz)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-medium text-slate-800 tabular-nums">
+                          {formatKz(w.remainingBalanceKz)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: DISCIPLINE */}
+      {tab === 'discipline' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleIssueWarning}
+            className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+          >
+            <h2 className="text-base font-bold text-slate-900">
+              Aplicar Regra Disciplinar a Formador
+            </h2>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Formador</label>
+              <select
+                value={effectiveWarnInstructorId}
+                onChange={(e) => setWarnInstructorId(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              >
+                {instructors.length === 0 ? (
+                  <option value="">Sem formadores registados</option>
+                ) : (
+                  instructors.map((inst) => (
+                    <option key={inst.id} value={inst.id}>
+                      {inst.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Nível da Infração
+              </label>
+              <select
+                value={warnLevel}
+                onChange={(e) => setWarnLevel(Number(e.target.value) as 1 | 2)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              >
+                <option value={1}>1.ª Infração — Advertência Formal (Confirmação Digital)</option>
+                <option value={2}>2.ª Infração — Penalização Financeira sobre Saldo</option>
+              </select>
+            </div>
+            {warnLevel === 2 && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Valor da Penalização (Kz)
+                </label>
+                <input
+                  type="number"
+                  min={500}
+                  required
+                  value={warnPenalty}
+                  onChange={(e) => setWarnPenalty(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Fundamentação / Motivo
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={warnReason}
+                onChange={(e) => setWarnReason(e.target.value)}
+                placeholder="Descreva a infração conforme os termos aceites..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full py-2.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg cursor-pointer"
+            >
+              {warnLevel === 2 && !isMainAdmin
+                ? 'Submeter Penalização ao Admin Principal'
+                : 'Registar Medida Disciplinar'}
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">
+              Histórico Completo de Advertências e Penalizações
+            </h3>
+            <div className="divide-y divide-slate-200">
+              {state.warnings.map((w) => (
+                <div key={w.id} className="py-3.5 space-y-1">
+                  <div className="flex items-center justify-between text-xs text-slate-500">
+                    <span className="font-semibold text-slate-900">
+                      {w.instructorName} · {w.infractionLevel}.ª Infração
+                    </span>
+                    <span className="tabular-nums">{formatDatePt(w.createdAt)}</span>
+                  </div>
+                  <p className="text-sm text-slate-700">{w.reason}</p>
+                  <div className="flex flex-wrap items-center gap-3 text-xs pt-1">
+                    {w.penaltyAmountKz > 0 && (
+                      <span className="font-semibold text-red-700 tabular-nums">
+                        Penalização: -{formatKz(w.penaltyAmountKz)}
+                      </span>
+                    )}
+                    <span className={w.acknowledgedByInstructor ? 'text-[#0F766E]' : 'text-amber-700'}>
+                      {w.acknowledgedByInstructor
+                        ? `Confirmada digitalmente em ${formatDatePt(w.acknowledgedAt || '')}`
+                        : 'Aguarda confirmação digital do formador'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: ADMIN CHANGE REQUESTS (Aux Admin -> Main Admin) */}
+      {tab === 'requests' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900">
+              Pedidos de Alteração Administrativa
+            </h2>
+            <p className="text-xs text-slate-600">
+              Alterações críticas submetidas por administradores auxiliares exigem aprovação do
+              Administrador Principal antes de serem executadas.
+            </p>
+          </div>
+
+          <div className="divide-y divide-slate-200">
+            {state.adminRequests.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-500">
+                Nenhum pedido de alteração registado.
+              </p>
+            ) : (
+              state.adminRequests.map((req) => (
+                <div
+                  key={req.id}
+                  className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1">
+                    <p className="text-xs text-slate-500">
+                      Solicitado por <strong>{req.requestedByName}</strong> ·{' '}
+                      <span className="tabular-nums">{formatDateTimePt(req.createdAt)}</span>
+                    </p>
+                    <p className="text-sm font-semibold text-slate-900">{req.targetLabel}</p>
+                    <p className="text-xs text-slate-600">{req.justification}</p>
+                    {req.status !== 'pending' && (
+                      <p className="text-xs font-medium text-slate-500">
+                        Decisão: {req.status === 'approved' ? 'Aprovado' : 'Rejeitado'} por{' '}
+                        {req.reviewedByName}
+                      </p>
+                    )}
+                  </div>
+
+                  {req.status === 'pending' ? (
+                    isMainAdmin ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            requirePinConfirmation(
+                              'Aprovar Pedido Administrativo',
+                              `Executar pedido "${req.targetLabel}" submetido por ${req.requestedByName}.`,
+                              async () => {
+                                const res = await resolveAdminChangeRequest(req.id, 'approved');
+                                notify(res.message);
+                              }
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Aprovar e Executar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await resolveAdminChangeRequest(req.id, 'rejected');
+                            notify(res.message);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Rejeitar</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-xs font-semibold text-amber-700 whitespace-nowrap">
+                        Aguarda Admin Principal
+                      </span>
+                    )
+                  ) : (
+                    <span
+                      className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap ${
+                        req.status === 'approved' ? 'text-[#0F766E]' : 'text-red-700'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{req.status === 'approved' ? 'Executado' : 'Rejeitado'}</span>
+                    </span>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: COMPLAINTS */}
+      {tab === 'complaints' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <h2 className="text-base font-bold text-slate-900">Denúncias e Reclamações</h2>
+          <div className="divide-y divide-slate-200">
+            {state.complaints.map((cmp) => (
+              <div
+                key={cmp.id}
+                className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <span>Por: {cmp.reporterName}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{formatDatePt(cmp.createdAt)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-slate-800">
+                      {cmp.status === 'open'
+                        ? 'Aberta'
+                        : cmp.status === 'in_review'
+                        ? 'Em Análise'
+                        : 'Resolvida'}
+                    </span>
+                  </div>
+                  <p className="text-sm font-semibold text-slate-900">{cmp.targetTitle}</p>
+                  <p className="text-sm text-slate-600">{cmp.description}</p>
+                  {cmp.adminNotes && (
+                    <p className="text-xs text-[#0F766E]">Nota administrativa: {cmp.adminNotes}</p>
+                  )}
+                </div>
+
+                {cmp.status !== 'resolved' && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {cmp.status === 'open' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await updateComplaintStatus(
+                            cmp.id,
+                            'in_review',
+                            'Em verificação pela equipa administrativa.'
+                          );
+                          notify(res.ok ? 'Ocorrência marcada em análise.' : res.message);
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                      >
+                        Analisar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await updateComplaintStatus(
+                          cmp.id,
+                          'resolved',
+                          'Caso resolvido e verificado pela administração.'
+                        );
+                        notify(res.ok ? 'Reclamação marcada como resolvida.' : res.message);
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F766E] rounded-lg cursor-pointer"
+                    >
+                      Marcar Resolvida
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: CERTIFICATES */}
+      {tab === 'certificates' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Certificados Digitais Emitidos ({state.certificates.length})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Emitidos automaticamente ao concluir cursos ou criados e enviados diretamente pelo Administrador Principal.
+              </p>
+            </div>
+            {isMainAdmin && (
+              <button
+                type="button"
+                onClick={() => openCreateCertModal()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer self-start sm:self-auto"
+              >
+                <Award className="w-4 h-4" />
+                <span>Criar Certificado</span>
+              </button>
+            )}
+          </div>
+
+          {state.certificates.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              Ainda não existem certificados emitidos na plataforma.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Código</th>
+                    <th className="py-3 px-4">Destinatário</th>
+                    <th className="py-3 px-4">Curso / Formação</th>
+                    <th className="py-3 px-4">Emissor / Formador</th>
+                    <th className="py-3 px-4">Data</th>
+                    <th className="py-3 px-4 text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {state.certificates.map((cert) => (
+                    <tr key={cert.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-4 text-xs font-mono font-semibold text-[#0F766E] whitespace-nowrap">
+                        {cert.verificationCode}
+                      </td>
+                      <td className="py-3 px-4 font-medium text-slate-900">{cert.studentName}</td>
+                      <td className="py-3 px-4 text-xs text-slate-700">
+                        {cert.courseTitle}
+                        <span className="block text-slate-400">{cert.totalHours} hora(s)</span>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600">{cert.instructorName}</td>
+                      <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                        {formatDatePt(cert.issuedAt)}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewCert(cert)}
+                            className="px-3 py-1.5 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 rounded-lg cursor-pointer"
+                          >
+                            Ver / Imprimir
+                          </button>
+                          {isMainAdmin && (
+                            <button
+                              type="button"
+                              aria-label="Remover certificado"
+                              onClick={() =>
+                                requirePinConfirmation(
+                                  'Remover Certificado Emitido',
+                                  `Apagar o certificado ${cert.verificationCode} de ${cert.studentName}.`,
+                                  async () => {
+                                    const res = await deleteCertificate(cert.id);
+                                    notify(res.message);
+                                  }
+                                )
+                              }
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: TENTATIVA DE GOLPE */}
+      {tab === 'fraud' && isMainAdmin && (
+        <div className="space-y-5">
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="w-5 h-5 text-red-700" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Tentativa de Golpe e Suspensões Automáticas
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Quando um utilizador erra a palavra-passe 2 vezes consecutivas, a conta é suspensa automaticamente. Comprove primeiro a identidade do titular antes de liberar o funcionamento normal.
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center shrink-0">
+                <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200">
+                  <p className="text-base font-bold text-red-700 tabular-nums">
+                    {state.fraudAttempts.filter((f) => f.status === 'pending_review').length}
+                  </p>
+                  <p className="text-[11px] text-red-900">Pendentes</p>
+                </div>
+                <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200">
+                  <p className="text-base font-bold text-[#0F766E] tabular-nums">
+                    {state.fraudAttempts.filter((f) => f.status === 'verified_released').length}
+                  </p>
+                  <p className="text-[11px] text-emerald-900">Liberadas</p>
+                </div>
+                <div className="px-3 py-2 rounded-lg bg-slate-100 border border-slate-200">
+                  <p className="text-base font-bold text-slate-800 tabular-nums">
+                    {state.fraudAttempts.filter((f) => f.status === 'confirmed_fraud').length}
+                  </p>
+                  <p className="text-[11px] text-slate-700">Bloqueadas</p>
+                </div>
+              </div>
+            </div>
+
+            {state.fraudAttempts.length === 0 ? (
+              <div className="py-10 text-center space-y-2">
+                <ShieldCheck className="w-8 h-8 text-[#0F766E] mx-auto" />
+                <p className="text-sm font-semibold text-slate-900">
+                  Nenhuma tentativa de golpe registada
+                </p>
+                <p className="text-xs text-slate-500">
+                  Se algum utilizador errar a palavra-passe 2 vezes seguidas, a conta será bloqueada e aparecerá aqui para verificação.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200">
+                {state.fraudAttempts.map((item) => {
+                  const notesVal = fraudNotesMap[item.id] ?? '';
+                  const isChecked = Boolean(fraudVerifiedCheckMap[item.id]);
+                  const cleanDigits = (item.userPhone || '').replace(/\D/g, '');
+                  const targetUser = state.users.find((u) => u.id === item.userId);
+                  return (
+                    <div key={item.id} className="py-5 space-y-4">
+                      <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`px-2 py-0.5 font-semibold rounded ${
+                                item.status === 'pending_review'
+                                  ? 'bg-red-100 text-red-800'
+                                  : item.status === 'verified_released'
+                                  ? 'bg-emerald-100 text-[#0F766E]'
+                                  : 'bg-slate-200 text-slate-800'
+                              }`}
+                            >
+                              {item.status === 'pending_review'
+                                ? 'Suspensa · Aguarda Comprovação'
+                                : item.status === 'verified_released'
+                                ? 'Titular Comprovado · Conta Liberada'
+                                : 'Golpe Confirmado · Suspensa'}
+                            </span>
+                            <span className="font-mono text-slate-500 tabular-nums">
+                              {formatDateTimePt(item.createdAt)}
+                            </span>
+                            <span className="text-slate-500">
+                              · {item.attemptCount} erros consecutivos
+                            </span>
+                          </div>
+
+                          <p className="text-base font-bold text-slate-900">
+                            {item.userName}{' '}
+                            <span className="text-xs font-medium text-slate-500">
+                              ({getRoleLabel(item.userRole)})
+                            </span>
+                          </p>
+                          <p className="text-xs text-slate-600">
+                            Telefone:{' '}
+                            <strong className="font-mono text-slate-900">
+                              {item.userPhone || 'Não informado'}
+                            </strong>{' '}
+                            · E-mail:{' '}
+                            <strong className="text-slate-900">
+                              {item.userEmail || 'Não informado'}
+                            </strong>
+                            {targetUser && (
+                              <>
+                                {' '}
+                                · Estado atual:{' '}
+                                <strong
+                                  className={
+                                    targetUser.status === 'active'
+                                      ? 'text-[#0F766E]'
+                                      : 'text-red-700'
+                                  }
+                                >
+                                  {targetUser.status === 'active' ? 'Ativa' : 'Suspensa'}
+                                </strong>
+                              </>
+                            )}
+                          </p>
+                          <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                            Ocorrência: {item.context}
+                          </p>
+                        </div>
+
+                        {cleanDigits.length >= 9 && (
+                          <a
+                            href={`https://wa.me/${cleanDigits}?text=${encodeURIComponent(
+                              `Olá ${item.userName}, aqui é o Administrador Principal da KLASSORA. Detetámos 2 erros de palavra-passe na sua conta. Para comprovarmos que é o titular e liberar o acesso, confirme o seu nome completo e dados da conta.`
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg shrink-0 self-start"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>Contactar Titular (WhatsApp)</span>
+                          </a>
+                        )}
+                      </div>
+
+                      {item.status === 'pending_review' ? (
+                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                          <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) =>
+                                setFraudVerifiedCheckMap((prev) => ({
+                                  ...prev,
+                                  [item.id]: e.target.checked,
+                                }))
+                              }
+                              className="mt-0.5 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+                            />
+                            <span>
+                              <strong>Comprovação de Titularidade:</strong> Confirmo que verifiquei a
+                              identidade do utilizador (telefone, e-mail, documento ou histórico) e
+                              trata-se do verdadeiro titular da conta.
+                            </span>
+                          </label>
+
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                              Registo da Comprovação / Observação do Administrador Principal
+                            </label>
+                            <input
+                              type="text"
+                              value={notesVal}
+                              onChange={(e) =>
+                                setFraudNotesMap((prev) => ({
+                                  ...prev,
+                                  [item.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Ex.: Titular ligou pelo número registado e confirmou dados pessoais e compras."
+                              className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <button
+                              type="button"
+                              disabled={!isChecked || notesVal.trim().length < 5}
+                              onClick={() =>
+                                requirePinConfirmation(
+                                  'Comprovar Titular e Liberar Conta',
+                                  `Liberar a funcionalidade normal da conta de ${item.userName} após comprovação.`,
+                                  async () => {
+                                    const res = await resolveFraudAttempt(
+                                      item.id,
+                                      'verified_released',
+                                      notesVal
+                                    );
+                                    notify(res.message);
+                                  }
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Comprovar Titular e Liberar Conta</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                requirePinConfirmation(
+                                  'Confirmar Tentativa de Golpe',
+                                  `Manter a conta de ${item.userName} suspensa por tentativa de golpe.`,
+                                  async () => {
+                                    const res = await resolveFraudAttempt(
+                                      item.id,
+                                      'confirmed_fraud',
+                                      notesVal || 'Titularidade não comprovada; conta mantida suspensa.'
+                                    );
+                                    notify(res.message);
+                                  }
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Confirmar Golpe (Manter Suspensa)</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
+                          <p>
+                            <strong>Analisado por:</strong> {item.reviewedByName || 'Administrador Principal'}{' '}
+                            {item.reviewedAt && (
+                              <span className="text-slate-500">
+                                em {formatDateTimePt(item.reviewedAt)}
+                              </span>
+                            )}
+                          </p>
+                          {item.verificationNotes && (
+                            <p>
+                              <strong>Nota de verificação:</strong> {item.verificationNotes}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: AUDIT LOGS */}
+      {tab === 'logs' && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200">
+            <h2 className="text-base font-bold text-slate-900">
+              Atividades Recentes e Histórico de Alterações Administrativas
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <th className="py-3 px-4">Data / Hora</th>
+                  <th className="py-3 px-4">Utilizador</th>
+                  <th className="py-3 px-4">Ação</th>
+                  <th className="py-3 px-4">Detalhes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {state.auditLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4 text-xs font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                      {formatDateTimePt(log.createdAt)}
+                    </td>
+                    <td className="py-3 px-4 text-xs font-medium text-slate-900">
+                      {log.actorName}
+                      <span className="block text-slate-500">{getRoleLabel(log.actorRole)}</span>
+                    </td>
+                    <td className="py-3 px-4 text-xs font-semibold text-[#0F766E] whitespace-nowrap">
+                      {log.action}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-700">{log.details}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Create & Send Certificate Modal (Principal Admin) */}
+      {isMainAdmin && showCertModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-cert-modal-title"
+          onClick={() => setShowCertModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-[#0F766E] flex items-center justify-center">
+                  <Award className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 id="create-cert-modal-title" className="text-base font-bold text-slate-900">
+                    Criar e Enviar Certificado
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Preencha os dados do certificado e envie diretamente para a conta do utilizador.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setShowCertModal(false)}
+                className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateCertificate} className="p-6 space-y-4 overflow-y-auto">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Utilizador Destinatário
+                </label>
+                <select
+                  required
+                  value={certRecipientId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setCertRecipientId(nextId);
+                    const found = state.users.find((u) => u.id === nextId);
+                    if (found) setCertStudentName(found.name);
+                  }}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                >
+                  {state.users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} · {getRoleLabel(u.role)} ({u.email || u.phone})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nome Completo no Certificado
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  value={certStudentName}
+                  onChange={(e) => setCertStudentName(e.target.value)}
+                  placeholder="Nome completo do aluno / participante"
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Curso / Formação
+                </label>
+                <select
+                  value={certCourseId}
+                  onChange={(e) => handleCertCourseChange(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                >
+                  {state.courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
+                  <option value="custom">Formação / Certificado Personalizado (escrever título)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Título que Aparece no Certificado
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={200}
+                  value={certCourseTitle}
+                  onChange={(e) => setCertCourseTitle(e.target.value)}
+                  placeholder="Ex: Formação em Empreendedorismo e Gestão Digital"
+                  className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Formador / Entidade Emissora
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={120}
+                    value={certInstructorName}
+                    onChange={(e) => setCertInstructorName(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Carga Horária (horas)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={10000}
+                    value={certTotalHours}
+                    onChange={(e) => setCertTotalHours(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Código de Verificação
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    minLength={4}
+                    maxLength={64}
+                    value={certCode}
+                    onChange={(e) => setCertCode(e.target.value)}
+                    className="flex-1 px-3 py-2.5 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setCertCode(generateVerificationCode())}
+                    className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Gerar</span>
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={certNotifyUser}
+                  onChange={(e) => setCertNotifyUser(e.target.checked)}
+                  className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+                />
+                <span>Enviar aviso automático por mensagem interna para o utilizador</span>
+              </label>
+
+              <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowCertModal(false)}
+                  className="px-4 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={certSubmitting}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <Award className="w-4 h-4" />
+                  <span>{certSubmitting ? 'A enviar...' : 'Criar e Enviar Certificado'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {previewCert && (
+        <CertificateModal certificate={previewCert} onClose={() => setPreviewCert(null)} />
+      )}
+
+      {/* Invite Modal for Principal Admin */}
+      {isMainAdmin && showInviteModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="invite-modal-title"
+          onClick={() => setShowInviteModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-[#0F766E] flex items-center justify-center">
+                  <UserPlus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 id="invite-modal-title" className="text-base font-bold text-slate-900">
+                    Convidar para a KLASSORA
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Copie o link oficial do site ou o convite completo para enviar a quem solicitou.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setShowInviteModal(false)}
+                className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 overflow-y-auto">
+              {/* Official Link */}
+              <div className="space-y-2">
+                <label
+                  htmlFor="platform-invite-link"
+                  className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[#0F766E]" />
+                  Link oficial da plataforma
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="platform-invite-link"
+                    type="text"
+                    readOnly
+                    value={platformInviteUrl}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="flex-1 px-3 py-2.5 text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(platformInviteUrl, 'link')}
+                    className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0 ${
+                      copiedField === 'link'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[#0F766E] hover:bg-[#0D625B] text-white'
+                    }`}
+                  >
+                    {copiedField === 'link' ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        Link Copiado!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        Copiar Link
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Ready-to-send invitation message */}
+              <div className="space-y-2">
+                <label
+                  htmlFor="platform-invite-message"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Mensagem pronta para enviar (WhatsApp / SMS)
+                </label>
+                <textarea
+                  id="platform-invite-message"
+                  readOnly
+                  rows={5}
+                  value={inviteMessage}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="w-full px-3 py-2.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg resize-none focus:outline-none focus:border-[#0F766E]"
+                />
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(inviteMessage, 'message')}
+                    className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                      copiedField === 'message'
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+                    }`}
+                  >
+                    {copiedField === 'message' ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        Convite Copiado!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        Copiar Convite Completo
+                      </>
+                    )}
+                  </button>
+
+                  {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                    <button
+                      type="button"
+                      onClick={handleNativeShare}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 transition-colors cursor-pointer"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      Partilhar
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                <PlatformQRCode
+                  value={platformInviteUrl}
+                  size={86}
+                  alt="Código QR Oficial da KLASSORA"
+                  downloadFileName="KLASSORA-Convite-QR.png"
+                  className="shrink-0"
+                />
+                <div className="space-y-1 text-xs text-slate-600">
+                  <p className="font-bold text-slate-900">Código QR Direto para a Página Inicial</p>
+                  <p>
+                    Quem apontar a câmara do telemóvel para este QR abre diretamente a página inicial
+                    da KLASSORA. WhatsApp oficial:{' '}
+                    <strong className="font-mono text-slate-900">{OFFICIAL_PLATFORM_PHONE}</strong>.
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                <strong>Importante:</strong> para que os seus amigos consigam abrir este link fora do
+                seu computador (sem dar erro 404 ou endereço não encontrado), clique primeiro em{' '}
+                <strong>Partilhar</strong> ou <strong>Publicar</strong> no AI Studio para colocar a
+                plataforma no ar.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Security / 2nd Password Configuration (Principal Admin) */}
+      {showSecurityModal && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="security-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-xl max-w-md w-full overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#0F766E]" />
+                <h2 id="security-modal-title" className="text-base font-bold text-slate-900">
+                  Segurança da Conta Principal
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSecurityModal(false)}
+                aria-label="Fechar janela de segurança"
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSecurityPin} className="p-6 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                A 2.ª palavra-passe funciona como um PIN pessoal cifrado. Sempre que tentar promover administradores auxiliares, emitir certificados, confirmar pagamentos ou apagar registos, a plataforma pede esta confirmação antes de executar.
+              </p>
+
+              {hasSecondPassword && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    2.ª Palavra-Passe Atual
+                  </label>
+                  <input
+                    type="password"
+                    autoFocus
+                    value={secCurrentPin}
+                    onChange={(e) => setSecCurrentPin(e.target.value)}
+                    placeholder="Introduza o PIN atual"
+                    className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                    required
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {hasSecondPassword ? 'Nova 2.ª Palavra-Passe (mínimo 4 dígitos/caracteres)' : 'Definir 2.ª Palavra-Passe (mínimo 4 dígitos/caracteres)'}
+                </label>
+                <input
+                  type="password"
+                  autoFocus={!hasSecondPassword}
+                  value={secNewPin}
+                  onChange={(e) => setSecNewPin(e.target.value)}
+                  placeholder="Ex.: PIN secreto pessoal"
+                  minLength={4}
+                  maxLength={64}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Confirmar 2.ª Palavra-Passe
+                </label>
+                <input
+                  type="password"
+                  value={secConfirmPin}
+                  onChange={(e) => setSecConfirmPin(e.target.value)}
+                  placeholder="Repita a 2.ª palavra-passe"
+                  minLength={4}
+                  maxLength={64}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  required
+                />
+              </div>
+
+              {secError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                  {secError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSecurityModal(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={secSaving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{secSaving ? 'A guardar...' : 'Guardar 2.ª Senha'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: 2nd Password Confirmation Prompt for Critical Actions */}
+      {pendingProtectedAction && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-pin-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-xl max-w-md w-full overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#0F766E]" />
+                <h2 id="confirm-pin-modal-title" className="text-base font-bold text-slate-900">
+                  Confirmação de Segurança
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingProtectedAction(null)}
+                aria-label="Cancelar confirmação"
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmProtectedAction} className="p-6 space-y-4">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <p className="text-xs font-bold text-slate-900">{pendingProtectedAction.label}</p>
+                <p className="text-xs text-slate-600">{pendingProtectedAction.details}</p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Introduza a sua 2.ª Palavra-Passe (PIN)
+                </label>
+                <input
+                  type="password"
+                  autoFocus
+                  value={pinPromptValue}
+                  onChange={(e) => setPinPromptValue(e.target.value)}
+                  placeholder="Digite o seu PIN de administrador principal"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                  required
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberUnlock}
+                  onChange={(e) => setRememberUnlock(e.target.checked)}
+                  className="rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+                />
+                <span>Manter desbloqueado por 10 minutos nesta sessão</span>
+              </label>
+
+              {pinPromptError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                  {pinPromptError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingProtectedAction(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={pinVerifying}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{pinVerifying ? 'A verificar...' : 'Confirmar e Executar'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Neutralize Platform Confirmation */}
+      {isMainAdmin && showNeutralizeModal && (
+        <div
+          className="fixed inset-0 z-[55] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="neutralize-modal-title"
+          onClick={() => setShowNeutralizeModal(false)}
+        >
+          <div
+            className="bg-white border border-red-200 rounded-2xl shadow-xl max-w-md w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-red-100 flex items-center justify-between bg-red-50">
+              <div className="flex items-center gap-2">
+                <ShieldOff className="w-4 h-4 text-red-700" />
+                <h2 id="neutralize-modal-title" className="text-base font-bold text-red-950">
+                  Neutralizar Plataforma Inteira
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNeutralizeModal(false)}
+                aria-label="Fechar janela"
+                className="p-1.5 text-red-700 hover:bg-red-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setShowNeutralizeModal(false);
+                void requirePinConfirmation(
+                  'Neutralizar Plataforma Inteira',
+                  `Suspender imediatamente toda a plataforma para visitantes e utilizadores. Motivo: ${neutralizeReason}`,
+                  async () => {
+                    setNeutralizeBusy(true);
+                    const res = await setPlatformNeutralized(true, neutralizeReason);
+                    setNeutralizeBusy(false);
+                    notify(res.message);
+                  }
+                );
+              }}
+              className="p-6 space-y-4"
+            >
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+                Ao ativar este comando, todos os alunos, formadores, vendedores, administradores auxiliares e visitantes serão bloqueados imediatamente. Apenas o <strong>Administrador Principal</strong> continuará com acesso para poder clicar em <strong>Ligar Plataforma de Volta</strong>.
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Motivo / Comunicado a apresentar na tela
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={neutralizeReason}
+                  onChange={(e) => setNeutralizeReason(e.target.value)}
+                  maxLength={500}
+                  placeholder="Explique o motivo da paragem temporária..."
+                  className="w-full px-3.5 py-2.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-red-600"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNeutralizeModal(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={neutralizeBusy || neutralizeReason.trim().length < 5}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <ShieldOff className="w-3.5 h-3.5" />
+                  <span>{neutralizeBusy ? 'A neutralizar...' : 'Neutralizar Agora'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
