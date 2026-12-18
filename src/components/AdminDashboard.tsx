@@ -10,6 +10,9 @@ import {
   CheckCircle2,
   Copy,
   DollarSign,
+  Eye,
+  FileCheck2,
+  FileText,
   Flag,
   GraduationCap,
   KeyRound,
@@ -17,6 +20,8 @@ import {
   Link2,
   Lock,
   MessageCircle,
+  Pause,
+  Play,
   Power,
   Receipt,
   RefreshCw,
@@ -24,7 +29,10 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  Sliders,
   Trash2,
+  TrendingUp,
+  UploadCloud,
   UserPlus,
   Users,
   X,
@@ -35,7 +43,7 @@ import {
   OFFICIAL_PLATFORM_PHONE,
   OFFICIAL_PLATFORM_PHONE_RAW,
 } from '../data/seedData';
-import { Certificate, UserRole } from '../types';
+import { BankTransferProof, Certificate, UserRole } from '../types';
 import {
   formatDatePt,
   formatDateTimePt,
@@ -44,14 +52,17 @@ import {
   getCourseTotalMinutes,
   getRoleLabel,
 } from '../utils/format';
+import { resolvePlatformMediaBlob } from '../utils/mediaStorage';
 import { CertificateModal } from './CertificateModal';
 import { PlatformQRCode } from './PlatformQRCode';
+import { ReceiptProofUploader } from './ReceiptProofUploader';
+import { WalletPhase2Card } from './WalletPhase2Card';
 
 interface AdminDashboardProps {
   onOpenCourse: (courseId: string) => void;
 }
 
-const OFFICIAL_SHARED_URL = 'https://ai.studio/apps/c199ce55-8ed1-4de6-a39c-36c1da91f023?fullscreenApplet=true';
+const OFFICIAL_SHARED_URL = 'https://klassora.vercel.app';
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) => {
   const {
@@ -68,6 +79,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
     deleteBook,
     getCreatorFinancials,
     recordPayout,
+    approveOrder,
+    rejectOrder,
+    approveDeposit,
+    rejectDeposit,
+    approveExtraYield,
+    rejectExtraYield,
+    adminManageExtraYield,
+    settleExtraYield,
+    setExtraYieldsEnabled,
+    submitTransferProof,
+    approveTransferProof,
+    rejectTransferProof,
     issueWarning,
     resolveAdminChangeRequest,
     updateComplaintStatus,
@@ -81,6 +104,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
 
   const [tab, setTab] = useState<
     | 'users'
+    | 'bank_proofs'
+    | 'extra_yields_control'
+    | 'aux_transfers'
     | 'fraud'
     | 'courses'
     | 'books'
@@ -95,6 +121,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [userFilter, setUserFilter] = useState<string>('all');
   const [busy, setBusy] = useState(false);
+
+  // Bank proof analysis & extra yields governance state
+  const [proofTypeFilter, setProofTypeFilter] = useState<
+    'all' | 'deposit' | 'order' | 'extra_yield' | 'transfer'
+  >('all');
+  const [proofStatusFilter, setProofStatusFilter] = useState<
+    'pending' | 'approved' | 'rejected' | 'all'
+  >('pending');
+  const [proofRejectionReasons, setProofRejectionReasons] = useState<Record<string, string>>({});
+  const [yieldPauseReason, setYieldPauseReason] = useState(
+    'Pausa administrativa temporária para auditoria dos rendimentos extras.'
+  );
+  const [yieldActionNotes, setYieldActionNotes] = useState<Record<string, string>>({});
+  const [inspectProofModal, setInspectProofModal] = useState<{
+    title: string;
+    subtitle: string;
+    fileName: string;
+    objectUrl: string;
+    contentType: string;
+  } | null>(null);
+  const [inspectProofLoading, setInspectProofLoading] = useState(false);
+
+  // Aux Admin / Admin Bank Transfer Proof Submission State
+  const [auxCategory, setAuxCategory] = useState<BankTransferProof['category']>(
+    'Repasse / Transferência Administrativa'
+  );
+  const [auxAmount, setAuxAmount] = useState('');
+  const [auxMethod, setAuxMethod] =
+    useState<BankTransferProof['method']>('Transferência Bancária IBAN');
+  const [auxReference, setAuxReference] = useState(
+    () => `TRF-${Math.floor(100000 + Math.random() * 899999)}`
+  );
+  const [auxProofUrl, setAuxProofUrl] = useState('');
+  const [auxProofFileName, setAuxProofFileName] = useState('');
+  const [auxNotes, setAuxNotes] = useState('');
+  const [auxBusy, setAuxBusy] = useState(false);
+
   const [fraudNotesMap, setFraudNotesMap] = useState<Record<string, string>>({});
   const [fraudVerifiedCheckMap, setFraudVerifiedCheckMap] = useState<Record<string, boolean>>({});
   const [showNeutralizeModal, setShowNeutralizeModal] = useState(false);
@@ -103,15 +166,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
   );
   const [neutralizeBusy, setNeutralizeBusy] = useState(false);
 
-  // Discipline form state
-  const instructors = state.users.filter((u) => u.role === 'instructor');
+  // Discipline form state (include dual-role users who created courses)
+  const instructors = state.users.filter(
+    (u) => u.role === 'instructor' || state.courses.some((c) => c.instructorId === u.id)
+  );
   const [warnInstructorId, setWarnInstructorId] = useState('');
   const [warnLevel, setWarnLevel] = useState<1 | 2>(1);
   const [warnReason, setWarnReason] = useState('');
   const [warnPenalty, setWarnPenalty] = useState('5000');
 
-  // Payout form state
-  const creators = state.users.filter((u) => u.role === 'instructor' || u.role === 'seller');
+  // Payout form state (include dual-role users who created courses/books or sold items)
+  const creators = state.users.filter(
+    (u) =>
+      u.role === 'instructor' ||
+      u.role === 'seller' ||
+      state.courses.some((c) => c.instructorId === u.id) ||
+      state.books.some((b) => b.sellerId === u.id) ||
+      state.orders.some((o) => o.sellerId === u.id)
+  );
   const [payoutRecipientId, setPayoutRecipientId] = useState('');
   const [payoutAmount, setPayoutAmount] = useState('');
   const [payoutMethod, setPayoutMethod] = useState('Transferência Bancária IBAN');
@@ -249,8 +321,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
     await actionToRun();
   };
 
-  const totalGrossKz = state.orders.reduce((acc, o) => acc + o.grossAmountKz, 0);
-  const totalCommissionKz = state.orders.reduce((acc, o) => acc + o.platformCommissionKz, 0);
+  const totalGrossKz = state.orders
+    .filter((o) => o.status === 'confirmed')
+    .reduce((acc, o) => acc + o.grossAmountKz, 0);
+  const totalCommissionKz = state.orders
+    .filter((o) => o.status === 'confirmed')
+    .reduce((acc, o) => acc + o.platformCommissionKz, 0);
   const totalWithdrawalCount = state.withdrawals.length;
   const totalWithdrawalFeesKz = state.withdrawals.reduce((acc, w) => acc + w.adminFeeKz, 0);
   const totalWithdrawalGrossKz = state.withdrawals.reduce((acc, w) => acc + w.grossAmountKz, 0);
@@ -258,8 +334,99 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
   const pendingRequestsCount = state.adminRequests.filter((r) => r.status === 'pending').length;
   const openComplaintsCount = state.complaints.filter((c) => c.status !== 'resolved').length;
   const pendingCoursesCount = state.courses.filter((c) => c.status === 'pending_approval').length;
+  const pendingBooksCount = state.books.filter((b) => b.status === 'pending_approval').length;
   const pendingFraudCount = state.fraudAttempts.filter((f) => f.status === 'pending_review').length;
+
+  const pendingOrdersCount = state.orders.filter(
+    (o) => o.status === 'pending_verification'
+  ).length;
+  const pendingDepositsCount = state.deposits.filter(
+    (d) => d.status === 'pending_approval'
+  ).length;
+  const pendingExtraYieldsCount = state.extraYields.filter(
+    (y) => y.status === 'pending_approval'
+  ).length;
+  const pendingTransferProofsCount = state.transferProofs.filter(
+    (t) => t.status === 'pending_approval'
+  ).length;
+  const totalPendingBankProofsCount =
+    pendingOrdersCount +
+    pendingDepositsCount +
+    pendingExtraYieldsCount +
+    pendingTransferProofsCount;
+
+  const extraYieldsEnabled = platformStatus.extraYieldsEnabled !== false;
   const auxAdmins = state.users.filter((u) => u.role === 'aux_admin');
+
+  const closeInspectProofModal = () => {
+    if (inspectProofModal?.objectUrl?.startsWith('blob:')) {
+      URL.revokeObjectURL(inspectProofModal.objectUrl);
+    }
+    setInspectProofModal(null);
+  };
+
+  const openInspectProof = async (
+    proofUrl: string,
+    fileName: string,
+    title: string,
+    subtitle: string
+  ) => {
+    if (!proofUrl) return;
+    setInspectProofLoading(true);
+    try {
+      const resolved = await resolvePlatformMediaBlob(proofUrl);
+      if (inspectProofModal?.objectUrl?.startsWith('blob:')) {
+        URL.revokeObjectURL(inspectProofModal.objectUrl);
+      }
+      setInspectProofModal({
+        title,
+        subtitle,
+        fileName: fileName || resolved.fileName || 'comprovativo',
+        objectUrl: resolved.objectUrl,
+        contentType: resolved.contentType || '',
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Não foi possível abrir o comprovativo.');
+    } finally {
+      setInspectProofLoading(false);
+    }
+  };
+
+  const handleSubmitAuxTransferProof = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const digits = auxAmount.replace(/[^\d]/g, '');
+    const parsedAmount = digits ? Number(digits) : 0;
+    if (parsedAmount < 100) {
+      notify('Indique um valor de transferência válido (mínimo 100 Kz).');
+      return;
+    }
+    if (!auxProofUrl) {
+      notify('Anexe o comprovativo da transferência bancária antes de enviar.');
+      return;
+    }
+    setAuxBusy(true);
+    try {
+      const res = await submitTransferProof({
+        category: auxCategory,
+        amountKz: parsedAmount,
+        method: auxMethod,
+        reference: auxReference.trim(),
+        proofUrl: auxProofUrl,
+        proofFileName: auxProofFileName,
+        notes: auxNotes.trim() || undefined,
+      });
+      notify(res.message);
+      if (res.ok) {
+        setAuxAmount('');
+        setAuxProofUrl('');
+        setAuxProofFileName('');
+        setAuxNotes('');
+        setAuxReference(`TRF-${Math.floor(100000 + Math.random() * 899999)}`);
+      }
+    } finally {
+      setAuxBusy(false);
+    }
+  };
 
   const filteredUsers = state.users.filter((u) => {
     if (userFilter === 'all') return true;
@@ -328,7 +495,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
       ? window.location.origin
       : OFFICIAL_SHARED_URL;
 
-  const inviteMessage = `Olá! Foste convidado(a) para a plataforma KLASSORA.\n\nAcede ao site oficial aqui:\n${platformInviteUrl}\n\nBasta clicar para entrar ou criar a tua conta diretamente com a tua conta Google.\nContacto / WhatsApp Oficial: ${OFFICIAL_PLATFORM_PHONE}`;
+  const inviteMessage = `Olá! Foste convidado(a) para a plataforma KLASSORA.\n\nAcede ao site oficial aqui:\n${platformInviteUrl}\n\nPodes entrar ou criar a tua conta com o teu Número de Telefone ou com a tua Conta Google.\nContacto / WhatsApp Oficial: ${OFFICIAL_PLATFORM_PHONE}`;
 
   const copyToClipboard = async (text: string, field: string) => {
     try {
@@ -455,9 +622,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {isMainAdmin && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isMainAdmin ? (
             <>
+              <button
+                type="button"
+                onClick={() => setTab('bank_proofs')}
+                className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  totalPendingBankProofsCount > 0
+                    ? 'text-white bg-amber-700 hover:bg-amber-800 border-amber-700'
+                    : 'text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+                }`}
+              >
+                <FileCheck2 className="w-4 h-4" />
+                <span>
+                  Análise de Comprovativos Bancários ({totalPendingBankProofsCount})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('extra_yields_control')}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors cursor-pointer"
+              >
+                <Sliders className="w-4 h-4 text-[#0F766E]" />
+                <span>Controlo Total Rendimentos Extras</span>
+              </button>
               <button
                 type="button"
                 onClick={() => openCreateCertModal()}
@@ -521,6 +710,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                 </button>
               )}
             </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setTab('aux_transfers')}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg transition-colors cursor-pointer"
+            >
+              <UploadCloud className="w-4 h-4" />
+              <span>Enviar Comprovativo ao Admin Principal</span>
+            </button>
           )}
           {isMainAdmin && state.courses.length === 0 && (
             <button
@@ -537,6 +735,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
           </div>
         </div>
       </div>
+
+      {isMainAdmin && totalPendingBankProofsCount > 0 && tab !== 'bank_proofs' && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-amber-50 border border-amber-300">
+          <div className="flex items-start gap-3">
+            <FileCheck2 className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 text-xs text-amber-950">
+              <p className="font-bold text-sm">
+                {totalPendingBankProofsCount} comprovativo(s) e pagamento(s) a aguardar a sua análise e aprovação
+              </p>
+              <p className="text-amber-900">
+                Inclui {pendingOrdersCount} compra(s) de cursos/livros, {pendingDepositsCount} depósito(s),{' '}
+                {pendingExtraYieldsCount} rendimento(s) extra(s) e {pendingTransferProofsCount} transferência(s) administrativa(s). Os produtos e créditos só são disponibilizados após a sua aprovação.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab('bank_proofs')}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-amber-800 hover:bg-amber-900 rounded-lg shrink-0 cursor-pointer"
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            <span>Analisar Comprovativos Agora</span>
+          </button>
+        </div>
+      )}
 
       {isMainAdmin && platformStatus.isNeutralized && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-xl bg-red-50 border-2 border-red-300">
@@ -691,14 +914,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
             ...(isMainAdmin
               ? [
                   {
+                    id: 'bank_proofs' as const,
+                    label: `Análise Comprovativos (${totalPendingBankProofsCount})`,
+                    icon: FileCheck2,
+                  },
+                  {
+                    id: 'extra_yields_control' as const,
+                    label: `Controlo Rendimentos Extras (${state.extraYields.length})`,
+                    icon: Sliders,
+                  },
+                  {
                     id: 'fraud' as const,
                     label: `Tentativa de Golpe (${pendingFraudCount})`,
                     icon: ShieldAlert,
                   },
                 ]
               : []),
+            {
+              id: 'aux_transfers' as const,
+              label: 'Transferências e Comprovativos',
+              icon: UploadCloud,
+            },
             { id: 'courses', label: `Cursos (${state.courses.length})`, icon: GraduationCap },
-            { id: 'books', label: `Livros (${state.books.length})`, icon: BookOpen },
+            {
+              id: 'books',
+              label: `Livros (${state.books.length}${pendingBooksCount > 0 ? ` · ${pendingBooksCount} pend.` : ''})`,
+              icon: BookOpen,
+            },
             { id: 'finance', label: 'Finanças e Pagamentos', icon: DollarSign },
             {
               id: 'withdrawal_fees',
@@ -1031,6 +1273,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                     </td>
                     <td className="py-3 px-4 text-right">
                       <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenCourse(c.id)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                        >
+                          Ver Vídeos
+                        </button>
                         {c.status !== 'published' && (
                           <button
                             type="button"
@@ -1090,11 +1339,989 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
         </div>
       )}
 
+      {/* TAB: BANK PROOFS ANALYSIS (MAIN ADMIN ONLY) */}
+      {tab === 'bank_proofs' && isMainAdmin && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <FileCheck2 className="w-5 h-5 text-[#0F766E]" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Análise de Comprovativos Bancários e Aprovação de Pagamentos
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Todos os comprovativos enviados por alunos, formadores, vendedores e administradores auxiliares caem diretamente aqui. Nenhum produto, depósito ou rendimento extra é disponibilizado sem a sua aprovação.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center shrink-0">
+                <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200">
+                  <p className="text-base font-bold text-amber-900 tabular-nums">
+                    {pendingOrdersCount}
+                  </p>
+                  <p className="text-[11px] text-amber-800">Compras</p>
+                </div>
+                <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200">
+                  <p className="text-base font-bold text-amber-900 tabular-nums">
+                    {pendingDepositsCount}
+                  </p>
+                  <p className="text-[11px] text-amber-800">Depósitos</p>
+                </div>
+                <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200">
+                  <p className="text-base font-bold text-amber-900 tabular-nums">
+                    {pendingExtraYieldsCount}
+                  </p>
+                  <p className="text-[11px] text-amber-800">Rend. Extras</p>
+                </div>
+                <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200">
+                  <p className="text-base font-bold text-amber-900 tabular-nums">
+                    {pendingTransferProofsCount}
+                  </p>
+                  <p className="text-[11px] text-amber-800">Transferências</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'Todos' },
+                    { id: 'order', label: `Compras / Produtos (${state.orders.length})` },
+                    { id: 'deposit', label: `Depósitos (${state.deposits.length})` },
+                    { id: 'extra_yield', label: `Rendimentos Extras (${state.extraYields.length})` },
+                    { id: 'transfer', label: `Transferências (${state.transferProofs.length})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setProofTypeFilter(f.id)}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      proofTypeFilter === f.id
+                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <select
+                aria-label="Filtrar por estado"
+                value={proofStatusFilter}
+                onChange={(e) =>
+                  setProofStatusFilter(
+                    e.target.value as 'pending' | 'approved' | 'rejected' | 'all'
+                  )
+                }
+                className="px-3 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="pending">Pendentes de Análise ({totalPendingBankProofsCount})</option>
+                <option value="approved">Aprovados</option>
+                <option value="rejected">Rejeitados</option>
+                <option value="all">Todos os Estados</option>
+              </select>
+            </div>
+
+            {(() => {
+              type UnifiedProofItem = {
+                uid: string;
+                kind: 'deposit' | 'order' | 'extra_yield' | 'transfer';
+                rawId: string;
+                kindLabel: string;
+                userName: string;
+                userRoleLabel: string;
+                title: string;
+                method: string;
+                reference: string;
+                amountKz: number;
+                proofUrl?: string;
+                proofFileName?: string;
+                notes?: string;
+                statusNorm: 'pending' | 'approved' | 'rejected';
+                rejectionReason?: string;
+                reviewedByName?: string;
+                reviewedAt?: string;
+                createdAt: string;
+              };
+
+              const items: UnifiedProofItem[] = [
+                ...state.orders.map((o) => {
+                  const buyer = state.users.find((u) => u.id === o.buyerId);
+                  return {
+                    uid: `order-${o.id}`,
+                    kind: 'order' as const,
+                    rawId: o.id,
+                    kindLabel:
+                      o.itemType === 'course'
+                        ? 'Compra de Curso / Vídeo-Aulas'
+                        : 'Compra de Livro',
+                    userName: o.buyerName,
+                    userRoleLabel: buyer ? getRoleLabel(buyer.role) : 'Comprador',
+                    title: `${o.itemTitle} (Criador: ${o.sellerName})`,
+                    method: o.paymentMethod,
+                    reference: o.paymentReference,
+                    amountKz: o.grossAmountKz,
+                    proofUrl: o.proofUrl,
+                    proofFileName: o.proofFileName,
+                    statusNorm:
+                      o.status === 'confirmed'
+                        ? ('approved' as const)
+                        : o.status === 'rejected'
+                        ? ('rejected' as const)
+                        : ('pending' as const),
+                    rejectionReason: o.rejectionReason,
+                    reviewedByName: o.reviewedByName,
+                    reviewedAt: o.reviewedAt,
+                    createdAt: o.createdAt,
+                  };
+                }),
+                ...state.deposits.map((d) => ({
+                  uid: `deposit-${d.id}`,
+                  kind: 'deposit' as const,
+                  rawId: d.id,
+                  kindLabel: 'Depósito na Carteira',
+                  userName: d.userName,
+                  userRoleLabel: getRoleLabel(d.userRole),
+                  title: 'Carregamento de Saldo na Carteira KLASSORA',
+                  method: d.method,
+                  reference: d.reference,
+                  amountKz: d.amountKz,
+                  proofUrl: d.proofUrl,
+                  proofFileName: d.proofFileName,
+                  notes: d.notes,
+                  statusNorm:
+                    d.status === 'confirmed'
+                      ? ('approved' as const)
+                      : d.status === 'rejected'
+                      ? ('rejected' as const)
+                      : ('pending' as const),
+                  rejectionReason: d.rejectionReason,
+                  reviewedByName: d.reviewedByName,
+                  reviewedAt: d.reviewedAt,
+                  createdAt: d.createdAt,
+                })),
+                ...state.extraYields.map((y) => ({
+                  uid: `yield-${y.id}`,
+                  kind: 'extra_yield' as const,
+                  rawId: y.id,
+                  kindLabel: 'Pedido de Rendimento Extra',
+                  userName: y.userName,
+                  userRoleLabel: getRoleLabel(y.userRole),
+                  title: `${y.planName} · Retorno previsto: ${formatKz(y.totalReturnKz)}`,
+                  method: y.fundingMethod,
+                  reference: y.reference,
+                  amountKz: y.principalKz,
+                  proofUrl: y.proofUrl,
+                  proofFileName: y.proofFileName,
+                  notes: y.notes,
+                  statusNorm:
+                    y.status === 'pending_approval'
+                      ? ('pending' as const)
+                      : y.status === 'rejected' || y.status === 'cancelled'
+                      ? ('rejected' as const)
+                      : ('approved' as const),
+                  rejectionReason: y.rejectionReason || y.adminNotes,
+                  reviewedByName: y.reviewedByName,
+                  reviewedAt: y.reviewedAt,
+                  createdAt: y.createdAt,
+                })),
+                ...state.transferProofs.map((t) => ({
+                  uid: `transfer-${t.id}`,
+                  kind: 'transfer' as const,
+                  rawId: t.id,
+                  kindLabel: t.category,
+                  userName: t.userName,
+                  userRoleLabel: getRoleLabel(t.userRole),
+                  title: t.category,
+                  method: t.method,
+                  reference: t.reference,
+                  amountKz: t.amountKz,
+                  proofUrl: t.proofUrl,
+                  proofFileName: t.proofFileName,
+                  notes: t.notes,
+                  statusNorm:
+                    t.status === 'approved'
+                      ? ('approved' as const)
+                      : t.status === 'rejected'
+                      ? ('rejected' as const)
+                      : ('pending' as const),
+                  rejectionReason: t.rejectionReason,
+                  reviewedByName: t.reviewedByName,
+                  reviewedAt: t.reviewedAt,
+                  createdAt: t.createdAt,
+                })),
+              ]
+                .filter((item) => proofTypeFilter === 'all' || item.kind === proofTypeFilter)
+                .filter(
+                  (item) => proofStatusFilter === 'all' || item.statusNorm === proofStatusFilter
+                )
+                .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+
+              if (items.length === 0) {
+                return (
+                  <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                    Nenhum comprovativo ou pagamento encontrado para o filtro selecionado.
+                  </div>
+                );
+              }
+
+              return (
+                <div className="divide-y divide-slate-200">
+                  {items.map((item) => {
+                    const reasonInput = proofRejectionReasons[item.uid] ?? '';
+                    return (
+                      <div key={item.uid} className="py-4 space-y-3">
+                        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="px-2 py-0.5 rounded font-semibold bg-slate-100 text-slate-800">
+                                {item.kindLabel}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded font-semibold ${
+                                  item.statusNorm === 'approved'
+                                    ? 'bg-emerald-50 text-[#0F766E] border border-emerald-200'
+                                    : item.statusNorm === 'rejected'
+                                    ? 'bg-red-50 text-red-700 border border-red-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                }`}
+                              >
+                                {item.statusNorm === 'approved'
+                                  ? 'Aprovado'
+                                  : item.statusNorm === 'rejected'
+                                  ? 'Rejeitado'
+                                  : 'Aguarda Aprovação'}
+                              </span>
+                              <span className="font-mono text-slate-500 tabular-nums">
+                                {formatDateTimePt(item.createdAt)}
+                              </span>
+                            </div>
+
+                            <p className="text-sm font-bold text-slate-900">
+                              {item.userName}{' '}
+                              <span className="text-xs font-medium text-slate-500">
+                                ({item.userRoleLabel})
+                              </span>
+                            </p>
+                            <p className="text-xs text-slate-700">
+                              <strong>Detalhes:</strong> {item.title}
+                            </p>
+                            <p className="text-xs text-slate-600">
+                              Método: <strong>{item.method}</strong> · Referência:{' '}
+                              <span className="font-mono text-slate-900">{item.reference}</span>
+                            </p>
+                            {item.notes && (
+                              <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5">
+                                Observação: {item.notes}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col sm:items-end gap-2 shrink-0">
+                            <p className="text-lg font-bold text-[#0F766E] tabular-nums">
+                              {formatKz(item.amountKz)}
+                            </p>
+                            {item.proofUrl ? (
+                              <button
+                                type="button"
+                                disabled={inspectProofLoading}
+                                onClick={() =>
+                                  void openInspectProof(
+                                    item.proofUrl!,
+                                    item.proofFileName || 'comprovativo',
+                                    `${item.kindLabel} · ${item.userName}`,
+                                    `${item.method} · Ref: ${item.reference} · ${formatKz(item.amountKz)}`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>
+                                  {inspectProofLoading
+                                    ? 'A abrir...'
+                                    : `Ver Comprovativo (${item.proofFileName || 'Anexo'})`}
+                                </span>
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-500">
+                                Pago com Saldo da Carteira (sem talão bancário)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {item.statusNorm === 'pending' ? (
+                          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col md:flex-row md:items-center gap-3">
+                            <input
+                              type="text"
+                              value={reasonInput}
+                              onChange={(e) =>
+                                setProofRejectionReasons((prev) => ({
+                                  ...prev,
+                                  [item.uid]: e.target.value,
+                                }))
+                              }
+                              placeholder="Motivo em caso de rejeição (ex: Comprovativo ilegível ou valor não caiu na conta)"
+                              className="flex-1 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                            />
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  requirePinConfirmation(
+                                    `Aprovar ${item.kindLabel}`,
+                                    `Aprovar ${item.kindLabel} de ${item.userName} no valor de ${formatKz(item.amountKz)}.`,
+                                    async () => {
+                                      const res =
+                                        item.kind === 'order'
+                                          ? await approveOrder(item.rawId)
+                                          : item.kind === 'deposit'
+                                          ? await approveDeposit(item.rawId)
+                                          : item.kind === 'extra_yield'
+                                          ? await approveExtraYield(item.rawId)
+                                          : await approveTransferProof(item.rawId);
+                                      notify(res.message);
+                                    }
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Aprovar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const finalReason =
+                                    reasonInput.trim() ||
+                                    'Comprovativo não validado ou transferência bancária não confirmada.';
+                                  void requirePinConfirmation(
+                                    `Rejeitar ${item.kindLabel}`,
+                                    `Rejeitar ${item.kindLabel} de ${item.userName} (${finalReason}).`,
+                                    async () => {
+                                      const res =
+                                        item.kind === 'order'
+                                          ? await rejectOrder(item.rawId, finalReason)
+                                          : item.kind === 'deposit'
+                                          ? await rejectDeposit(item.rawId, finalReason)
+                                          : item.kind === 'extra_yield'
+                                          ? await rejectExtraYield(item.rawId, finalReason)
+                                          : await rejectTransferProof(item.rawId, finalReason);
+                                      notify(res.message);
+                                    }
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>Rejeitar</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-xs text-slate-500">
+                            Analisado por{' '}
+                            <strong className="text-slate-700">
+                              {item.reviewedByName || 'Administrador Principal'}
+                            </strong>
+                            {item.reviewedAt ? ` em ${formatDateTimePt(item.reviewedAt)}` : ''}
+                            {item.rejectionReason ? (
+                              <span className="text-red-700">
+                                {' '}
+                                · Motivo: {item.rejectionReason}
+                              </span>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* TAB: TOTAL EXTRA YIELDS CONTROL (MAIN ADMIN ONLY) */}
+      {tab === 'extra_yields_control' && isMainAdmin && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-5 h-5 text-[#0F766E]" />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Controlo Total de Rendimentos Extras (Funcionários, Formadores, Vendedores e Alunos)
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Autorize, pause, retome, liquide ou cancele qualquer rendimento extra na plataforma e controle se novos pedidos estão abertos. Regra: saldo mínimo de 2.000 Kz (15d +500 Kz · 30d +1.000 Kz).
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                    extraYieldsEnabled
+                      ? 'bg-emerald-50 text-[#0F766E] border-emerald-200'
+                      : 'bg-red-50 text-red-700 border-red-200'
+                  }`}
+                >
+                  {extraYieldsEnabled ? 'Sistema Ativo' : 'Sistema Pausado'}
+                </span>
+              </div>
+            </div>
+
+            {/* Global Toggle Controls */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex-1 space-y-1">
+                <label className="block text-xs font-semibold text-slate-800">
+                  Controlo Global de Ativações de Rendimentos Extras
+                </label>
+                <input
+                  type="text"
+                  value={yieldPauseReason}
+                  onChange={(e) => setYieldPauseReason(e.target.value)}
+                  placeholder="Motivo apresentado se suspender novas ativações..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  requirePinConfirmation(
+                    extraYieldsEnabled
+                      ? 'Pausar Rendimentos Extras Globalmente'
+                      : 'Ativar Rendimentos Extras Globalmente',
+                    extraYieldsEnabled
+                      ? 'Impedir temporariamente novos pedidos de Rendimentos Extras na plataforma.'
+                      : 'Reabrir pedidos de Rendimentos Extras para utilizadores elegíveis.',
+                    async () => {
+                      const res = await setExtraYieldsEnabled(
+                        !extraYieldsEnabled,
+                        !extraYieldsEnabled ? undefined : yieldPauseReason
+                      );
+                      notify(res.message);
+                    }
+                  )
+                }
+                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-lg shrink-0 cursor-pointer ${
+                  extraYieldsEnabled
+                    ? 'bg-red-700 hover:bg-red-800'
+                    : 'bg-[#0F766E] hover:bg-[#0D625B]'
+                }`}
+              >
+                {extraYieldsEnabled ? (
+                  <>
+                    <Pause className="w-4 h-4" />
+                    <span>Pausar Novos Pedidos</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-4 h-4" />
+                    <span>Reativar Rendimentos Extras</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200">
+                <p className="text-xs font-medium text-amber-900">Pendentes de Aprovação</p>
+                <p className="text-2xl font-bold text-amber-950 tabular-nums mt-1">
+                  {pendingExtraYieldsCount}
+                </p>
+              </div>
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
+                <p className="text-xs font-medium text-emerald-900">Ativos (Cativos em Curso)</p>
+                <p className="text-2xl font-bold text-[#0F766E] tabular-nums mt-1">
+                  {state.extraYields.filter((y) => y.status === 'active').length}
+                </p>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-100 border border-slate-200">
+                <p className="text-xs font-medium text-slate-700">Pausados pelo Admin</p>
+                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+                  {state.extraYields.filter((y) => y.status === 'paused').length}
+                </p>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-xs font-medium text-slate-700">Já Creditados na Carteira</p>
+                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
+                  {state.extraYields.filter((y) => y.status === 'matured').length}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className="text-base font-bold text-slate-900">
+                Todos os Rendimentos Extras da Plataforma ({state.extraYields.length})
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Utilizador / Cargo</th>
+                    <th className="py-3 px-4">Plano / Método</th>
+                    <th className="py-3 px-4 text-right">Cativo</th>
+                    <th className="py-3 px-4 text-right">Acréscimo</th>
+                    <th className="py-3 px-4 text-right">Retorno</th>
+                    <th className="py-3 px-4">Estado</th>
+                    <th className="py-3 px-4">Comandos do Admin Principal</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {state.extraYields.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-slate-500">
+                        Nenhum pedido de Rendimento Extra registado até ao momento.
+                      </td>
+                    </tr>
+                  ) : (
+                    state.extraYields.map((y) => {
+                      const noteVal = yieldActionNotes[y.id] ?? '';
+                      return (
+                        <tr key={y.id} className="hover:bg-slate-50 align-top">
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-slate-900">{y.userName}</p>
+                            <p className="text-[11px] font-medium text-[#0F766E]">
+                              {getRoleLabel(y.userRole)}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-semibold text-slate-900">{y.planName}</p>
+                            <p className="text-[11px] text-slate-600">
+                              {y.fundingMethod} · <span className="font-mono">{y.reference}</span>
+                            </p>
+                            {y.proofUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void openInspectProof(
+                                    y.proofUrl!,
+                                    y.proofFileName || 'comprovativo-rendimento',
+                                    `Comprovativo · ${y.userName}`,
+                                    `${y.planName} · ${formatKz(y.principalKz)}`
+                                  )
+                                }
+                                className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" /> Ver Comprovativo
+                              </button>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-semibold tabular-nums">
+                            {formatKz(y.principalKz)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-semibold text-[#0F766E] tabular-nums">
+                            +{formatKz(y.bonusKz)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-bold text-slate-900 tabular-nums">
+                            {formatKz(y.totalReturnKz)}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {y.status === 'pending_approval' ? (
+                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                                Aguarda Aprovação
+                              </span>
+                            ) : y.status === 'active' ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#0F766E] border border-emerald-200 font-semibold">
+                                Ativo · Vence {formatDatePt(y.maturityAt)}
+                              </span>
+                            ) : y.status === 'paused' ? (
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 font-semibold">
+                                Pausado
+                              </span>
+                            ) : y.status === 'matured' ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-semibold">
+                                Creditado
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-semibold">
+                                {y.status === 'rejected' ? 'Rejeitado' : 'Cancelado'}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 space-y-2 min-w-[230px]">
+                            {y.status === 'pending_approval' ? (
+                              <div className="space-y-1.5">
+                                <input
+                                  type="text"
+                                  value={noteVal}
+                                  onChange={(e) =>
+                                    setYieldActionNotes((prev) => ({
+                                      ...prev,
+                                      [y.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Motivo se rejeitar..."
+                                  className="w-full px-2.5 py-1.5 text-[11px] bg-white border border-slate-300 rounded"
+                                />
+                                <div className="flex flex-wrap gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      requirePinConfirmation(
+                                        'Aprovar Rendimento Extra',
+                                        `Ativar rendimento extra de ${y.userName} (${formatKz(y.principalKz)} -> ${formatKz(y.totalReturnKz)}).`,
+                                        async () => {
+                                          const res = await approveExtraYield(y.id);
+                                          notify(res.message);
+                                        }
+                                      )
+                                    }
+                                    className="px-2.5 py-1 font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded cursor-pointer"
+                                  >
+                                    Aprovar e Ativar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      requirePinConfirmation(
+                                        'Rejeitar Rendimento Extra',
+                                        `Rejeitar pedido de rendimento extra de ${y.userName}.`,
+                                        async () => {
+                                          const res = await rejectExtraYield(
+                                            y.id,
+                                            noteVal.trim() ||
+                                              'Pedido não autorizado pelo Administrador Principal.'
+                                          );
+                                          notify(res.message);
+                                        }
+                                      )
+                                    }
+                                    className="px-2.5 py-1 font-semibold text-red-700 bg-red-50 border border-red-200 rounded cursor-pointer"
+                                  >
+                                    Rejeitar
+                                  </button>
+                                </div>
+                              </div>
+                            ) : y.status === 'active' || y.status === 'paused' ? (
+                              <div className="space-y-1.5">
+                                <input
+                                  type="text"
+                                  value={noteVal}
+                                  onChange={(e) =>
+                                    setYieldActionNotes((prev) => ({
+                                      ...prev,
+                                      [y.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Nota administrativa (opcional)..."
+                                  className="w-full px-2.5 py-1.5 text-[11px] bg-white border border-slate-300 rounded"
+                                />
+                                <div className="flex flex-wrap gap-1.5">
+                                  {y.status === 'active' ? (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const res = await adminManageExtraYield(
+                                          y.id,
+                                          'pause',
+                                          noteVal
+                                        );
+                                        notify(res.message);
+                                      }}
+                                      className="px-2.5 py-1 font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded cursor-pointer"
+                                    >
+                                      Pausar
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const res = await adminManageExtraYield(
+                                          y.id,
+                                          'resume',
+                                          noteVal
+                                        );
+                                        notify(res.message);
+                                      }}
+                                      className="px-2.5 py-1 font-semibold text-[#0F766E] bg-emerald-50 border border-emerald-200 rounded cursor-pointer"
+                                    >
+                                      Retomar
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      requirePinConfirmation(
+                                        'Liquidar Rendimento Extra na Carteira',
+                                        `Creditar ${formatKz(y.totalReturnKz)} na carteira de ${y.userName}.`,
+                                        async () => {
+                                          const res = await adminManageExtraYield(
+                                            y.id,
+                                            'settle',
+                                            noteVal
+                                          );
+                                          notify(res.message);
+                                        }
+                                      )
+                                    }
+                                    className="px-2.5 py-1 font-semibold text-white bg-[#0F766E] rounded cursor-pointer"
+                                  >
+                                    Creditar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      requirePinConfirmation(
+                                        'Cancelar Rendimento Extra',
+                                        `Cancelar o plano ${y.planName} de ${y.userName}.`,
+                                        async () => {
+                                          const res = await adminManageExtraYield(
+                                            y.id,
+                                            'cancel',
+                                            noteVal || 'Cancelado pelo Administrador Principal.'
+                                          );
+                                          notify(res.message);
+                                        }
+                                      )
+                                    }
+                                    className="px-2.5 py-1 font-semibold text-red-700 bg-red-50 border border-red-200 rounded cursor-pointer"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-500">
+                                {y.adminNotes || y.rejectionReason || 'Concluído'}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: AUXILIAR TRANSFERS & PROOFS SUBMISSION */}
+      {tab === 'aux_transfers' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="space-y-1 border-b border-slate-200 pb-4">
+              <div className="flex items-center gap-2">
+                <UploadCloud className="w-5 h-5 text-[#0F766E]" />
+                <h2 className="text-base font-bold text-slate-900">
+                  Submeter Comprovativo de Transferência Bancária ao Administrador Principal
+                </h2>
+              </div>
+              <p className="text-xs text-slate-600">
+                Após efetuar qualquer transferência bancária ou Multicaixa (repasse administrativo ou movimento de caixa), anexe aqui o comprovativo. Ele cai diretamente no painel do Administrador Principal para análise e aprovação.
+              </p>
+            </div>
+
+            <form onSubmit={handleSubmitAuxTransferProof} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Finalidade da Transferência
+                  </label>
+                  <select
+                    value={auxCategory}
+                    onChange={(e) =>
+                      setAuxCategory(e.target.value as BankTransferProof['category'])
+                    }
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="Repasse / Transferência Administrativa">
+                      Repasse / Transferência Administrativa
+                    </option>
+                    <option value="Depósito / Transferência Geral">
+                      Depósito / Transferência Geral
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Valor Transferido (Kz)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={auxAmount}
+                    onChange={(e) => setAuxAmount(e.target.value.replace(/[^\d]/g, '').slice(0, 9))}
+                    placeholder="Ex: 25000"
+                    className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Método Bancário
+                  </label>
+                  <select
+                    value={auxMethod}
+                    onChange={(e) =>
+                      setAuxMethod(e.target.value as BankTransferProof['method'])
+                    }
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="Transferência Bancária IBAN">Transferência Bancária IBAN</option>
+                    <option value="Multicaixa Express">Multicaixa Express</option>
+                    <option value="Depósito Presencial / Comprovativo">
+                      Depósito Presencial / Comprovativo
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Referência / Talão
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={auxReference}
+                    onChange={(e) => setAuxReference(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Observações (opcional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={250}
+                  value={auxNotes}
+                  onChange={(e) => setAuxNotes(e.target.value)}
+                  placeholder="Ex: Transferência referente a fecho diário ou depósito de caixa"
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
+                <ReceiptProofUploader
+                  ownerId={currentUser.id}
+                  proofUrl={auxProofUrl}
+                  proofFileName={auxProofFileName}
+                  onChange={({ proofUrl: nextUrl, proofFileName: nextName }) => {
+                    setAuxProofUrl(nextUrl);
+                    setAuxProofFileName(nextName);
+                  }}
+                  label="Comprovativo da Transferência (Obrigatório)"
+                  helperText="Anexe a foto ou PDF do comprovativo. Será enviado diretamente ao Administrador Principal."
+                />
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={auxBusy}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <UploadCloud className="w-4 h-4" />
+                  <span>
+                    {auxBusy
+                      ? 'A enviar...'
+                      : 'Enviar Comprovativo ao Administrador Principal'}
+                  </span>
+                </button>
+              </div>
+            </form>
+
+            {(() => {
+              const mySubmittedProofs = state.transferProofs.filter(
+                (t) => t.userId === currentUser.id
+              );
+              if (mySubmittedProofs.length === 0) return null;
+              return (
+                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
+                    <h3 className="text-xs font-bold text-slate-900">
+                      Meus Comprovativos Submetidos ({mySubmittedProofs.length})
+                    </h3>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                          <th className="py-2.5 px-3">Referência</th>
+                          <th className="py-2.5 px-3">Finalidade / Método</th>
+                          <th className="py-2.5 px-3">Data</th>
+                          <th className="py-2.5 px-3">Estado</th>
+                          <th className="py-2.5 px-3 text-right">Valor</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {mySubmittedProofs.map((t) => (
+                          <tr key={t.id}>
+                            <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">
+                              {t.reference}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-700">
+                              {t.category} · {t.method}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-500 tabular-nums">
+                              {formatDateTimePt(t.createdAt)}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {t.status === 'approved' ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#0F766E] border border-emerald-200 font-semibold">
+                                  Aprovado
+                                </span>
+                              ) : t.status === 'rejected' ? (
+                                <div>
+                                  <span className="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-semibold">
+                                    Rejeitado
+                                  </span>
+                                  {t.rejectionReason && (
+                                    <span className="block text-[11px] text-red-700 mt-0.5">
+                                      {t.rejectionReason}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                                  Aguarda Adm. Principal
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-[#0F766E] tabular-nums">
+                              {formatKz(t.amountKz)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          <WalletPhase2Card
+            availableBalanceKz={getCreatorFinancials(currentUser.id).availableBalanceKz}
+            initialSection="deposit"
+          />
+        </div>
+      )}
+
       {/* TAB: BOOKS */}
       {tab === 'books' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-base font-bold text-slate-900">Gestão de Livros Publicados</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              Gestão e Aprovação de Livros
+            </h2>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -1120,6 +2347,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                     <td className="py-3 px-4 text-xs font-semibold">
                       {b.status === 'published' ? (
                         <span className="text-[#0F766E]">Publicado</span>
+                      ) : b.status === 'pending_approval' ? (
+                        <span className="text-amber-700">Aguarda Aprovação</span>
+                      ) : b.status === 'rejected' ? (
+                        <span className="text-red-700">Rejeitado</span>
                       ) : (
                         <span className="text-slate-500">Arquivado</span>
                       )}
@@ -1129,19 +2360,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                     </td>
                     <td className="py-3 px-4 text-right">
                       <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const res = await setBookStatus(
-                              b.id,
-                              b.status === 'published' ? 'archived' : 'published'
-                            );
-                            notify(res.message);
-                          }}
-                          className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg cursor-pointer"
-                        >
-                          {b.status === 'published' ? 'Arquivar' : 'Publicar'}
-                        </button>
+                        {isMainAdmin ? (
+                          <>
+                            {b.status !== 'published' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setBookStatus(b.id, 'published');
+                                  notify(
+                                    res.ok
+                                      ? `Livro "${b.title}" aprovado e publicado.`
+                                      : res.message
+                                  );
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-semibold bg-[#0F766E] text-white rounded-lg cursor-pointer"
+                              >
+                                Aprovar e Publicar
+                              </button>
+                            )}
+                            {b.status === 'pending_approval' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setBookStatus(b.id, 'rejected');
+                                  notify(res.message);
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-semibold bg-red-50 text-red-700 border border-red-200 rounded-lg cursor-pointer"
+                              >
+                                Rejeitar
+                              </button>
+                            )}
+                            {b.status === 'published' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setBookStatus(b.id, 'archived');
+                                  notify(res.message);
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg cursor-pointer"
+                              >
+                                Arquivar
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            {b.status === 'pending_approval'
+                              ? 'Aguarda Adm. Principal'
+                              : 'Controlo Adm. Principal'}
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1352,6 +2620,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                     <th className="py-3 px-4">Item</th>
                     <th className="py-3 px-4">Comprador</th>
                     <th className="py-3 px-4">Criador</th>
+                    <th className="py-3 px-4">Estado</th>
                     <th className="py-3 px-4 text-right">Bruto</th>
                     <th className="py-3 px-4 text-right">Comissão 20%</th>
                     <th className="py-3 px-4 text-right">Líquido 80%</th>
@@ -1366,6 +2635,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                       <td className="py-3 px-4 font-medium text-slate-900">{o.itemTitle}</td>
                       <td className="py-3 px-4 text-xs text-slate-600">{o.buyerName}</td>
                       <td className="py-3 px-4 text-xs text-slate-600">{o.sellerName}</td>
+                      <td className="py-3 px-4 text-xs">
+                        {o.status === 'confirmed' ? (
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#0F766E] border border-emerald-200 font-semibold">
+                            Aprovado
+                          </span>
+                        ) : o.status === 'rejected' ? (
+                          <span className="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-semibold">
+                            Rejeitado
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => isMainAdmin && setTab('bank_proofs')}
+                            className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold cursor-pointer"
+                          >
+                            Aguarda Admin
+                          </button>
+                        )}
+                      </td>
                       <td className="py-3 px-4 text-right tabular-nums">
                         {formatKz(o.grossAmountKz)}
                       </td>
@@ -1377,6 +2665,170 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Wallet Deposits Ledger */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900">
+                Depósitos na Carteira KLASSORA (Alunos e Formadores)
+              </h3>
+              <span className="text-xs font-semibold text-[#0F766E] tabular-nums">
+                Total Depositado:{' '}
+                {formatKz(
+                  state.deposits
+                    .filter((d) => d.status === 'confirmed')
+                    .reduce((acc, d) => acc + d.amountKz, 0)
+                )}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Referência</th>
+                    <th className="py-3 px-4">Utilizador</th>
+                    <th className="py-3 px-4">Método</th>
+                    <th className="py-3 px-4">Data</th>
+                    <th className="py-3 px-4 text-right">Depositado</th>
+                    <th className="py-3 px-4 text-right">Saldo Após</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {state.deposits.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                        Nenhum depósito registado na carteira até ao momento.
+                      </td>
+                    </tr>
+                  ) : (
+                    state.deposits.map((dep) => (
+                      <tr key={dep.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-mono text-xs tabular-nums">
+                          {dep.reference}
+                        </td>
+                        <td className="py-3 px-4 font-medium text-slate-900">{dep.userName}</td>
+                        <td className="py-3 px-4 text-xs text-slate-600">{dep.method}</td>
+                        <td className="py-3 px-4 text-xs text-slate-500 tabular-nums">
+                          {formatDateTimePt(dep.createdAt)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold text-[#0F766E] tabular-nums">
+                          +{formatKz(dep.amountKz)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
+                          {formatKz(dep.balanceAfterKz)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Rendimentos Extras Ledger */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900">
+                Rendimentos Extras (Valores Cativos e Acréscimos)
+              </h3>
+              <span className="text-xs font-semibold text-amber-800 tabular-nums">
+                Cativo Ativo:{' '}
+                {formatKz(
+                  state.extraYields
+                    .filter((y) => y.status === 'active')
+                    .reduce((acc, y) => acc + y.principalKz, 0)
+                )}{' '}
+                · Creditado:{' '}
+                {formatKz(
+                  state.extraYields
+                    .filter((y) => y.status === 'matured')
+                    .reduce((acc, y) => acc + y.totalReturnKz, 0)
+                )}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Utilizador / Plano</th>
+                    <th className="py-3 px-4">Pagamento</th>
+                    <th className="py-3 px-4">Vencimento</th>
+                    <th className="py-3 px-4 text-right">Cativado</th>
+                    <th className="py-3 px-4 text-right">Acréscimo</th>
+                    <th className="py-3 px-4 text-right">Total Carteira</th>
+                    <th className="py-3 px-4">Estado / Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {state.extraYields.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-500">
+                        Nenhuma aplicação em Rendimentos Extras registada até ao momento.
+                      </td>
+                    </tr>
+                  ) : (
+                    state.extraYields.map((y) => (
+                      <tr key={y.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4">
+                          <span className="font-medium text-slate-900 block">{y.userName}</span>
+                          <span className="text-xs text-slate-500">
+                            {y.planName} · {y.reference}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600">{y.fundingMethod}</td>
+                        <td className="py-3 px-4 text-xs text-slate-600 tabular-nums">
+                          {formatDatePt(y.maturityAt)}
+                        </td>
+                        <td className="py-3 px-4 text-right tabular-nums">
+                          {formatKz(y.principalKz)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold text-[#0F766E] tabular-nums">
+                          +{formatKz(y.bonusKz)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-slate-900 tabular-nums">
+                          {formatKz(y.totalReturnKz)}
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          {y.status === 'matured' ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 text-[#0F766E] border border-emerald-200 font-semibold">
+                              Creditado na Carteira
+                            </span>
+                          ) : y.status === 'pending_approval' ? (
+                            <button
+                              type="button"
+                              onClick={() => isMainAdmin && setTab('extra_yields_control')}
+                              className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold cursor-pointer"
+                            >
+                              Aguarda Aprovação
+                            </button>
+                          ) : y.status === 'rejected' || y.status === 'cancelled' ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-semibold">
+                              {y.status === 'rejected' ? 'Rejeitado' : 'Cancelado'}
+                            </span>
+                          ) : isMainAdmin && (y.status === 'active' || y.status === 'paused') ? (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await settleExtraYield(y.id);
+                                notify(res.message);
+                              }}
+                              className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-md cursor-pointer"
+                            >
+                              Creditar na Carteira
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                              {y.status === 'paused' ? 'Pausado' : 'Cativo em Curso'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2548,10 +4000,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
               </div>
 
               <p className="text-[11px] text-slate-500 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-                <strong>Importante:</strong> para que os seus amigos consigam abrir este link fora do
-                seu computador (sem dar erro 404 ou endereço não encontrado), clique primeiro em{' '}
-                <strong>Partilhar</strong> ou <strong>Publicar</strong> no AI Studio para colocar a
-                plataforma no ar.
+                Quem receber este link ou ler o código QR abre diretamente a página inicial da
+                KLASSORA em <strong>https://klassora.vercel.app</strong> e pode instalar o
+                aplicativo no telemóvel ou entrar com a sua conta Google.
               </p>
             </div>
           </div>
@@ -2836,6 +4287,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Inspect Uploaded Transfer Proof */}
+      {inspectProofModal && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={closeInspectProofModal}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  {inspectProofModal.title}
+                </h3>
+                <p className="text-xs text-slate-500 truncate">{inspectProofModal.subtitle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={closeInspectProofModal}
+                aria-label="Fechar pré-visualização"
+                className="p-2 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              {inspectProofModal.contentType.includes('pdf') ||
+              inspectProofModal.fileName.toLowerCase().endsWith('.pdf') ? (
+                <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-3">
+                  <FileText className="w-10 h-10 text-[#0F766E] mx-auto" />
+                  <p className="text-sm font-semibold text-slate-900">
+                    {inspectProofModal.fileName}
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    Ficheiro PDF do comprovativo bancário pronto para transferência e verificação.
+                  </p>
+                  <a
+                    href={inspectProofModal.objectUrl}
+                    download={inspectProofModal.fileName}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg"
+                  >
+                    Descarregar PDF do Comprovativo
+                  </a>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <img
+                    src={inspectProofModal.objectUrl}
+                    alt={inspectProofModal.fileName}
+                    className="w-full max-h-[65vh] object-contain rounded-xl border border-slate-200 bg-slate-50"
+                  />
+                  <div className="flex justify-end">
+                    <a
+                      href={inspectProofModal.objectUrl}
+                      download={inspectProofModal.fileName}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
+                    >
+                      Descarregar Comprovativo ({inspectProofModal.fileName})
+                    </a>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

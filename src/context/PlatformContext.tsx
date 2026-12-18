@@ -1,7 +1,10 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   User as FirebaseUser,
+  createUserWithEmailAndPassword,
+  deleteUser,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -26,12 +29,20 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isFirestorePermissionError,
+  isTransientFirestoreError,
 } from '../firebase';
-import { INITIAL_PLATFORM_STATE, WITHDRAWAL_ADMIN_FEE_RATE } from '../data/seedData';
+import {
+  EXTRA_YIELD_MIN_BALANCE_KZ,
+  EXTRA_YIELD_PLANS,
+  INITIAL_PLATFORM_STATE,
+  WITHDRAWAL_ADMIN_FEE_RATE,
+} from '../data/seedData';
 import {
   AdminChangeRequest,
   AdminRequestType,
   AuditLog,
+  BankTransferProof,
   Book,
   BookStatus,
   Certificate,
@@ -39,7 +50,10 @@ import {
   Course,
   CourseModule,
   CourseStatus,
+  DepositRecord,
   Enrollment,
+  ExtraYieldPlanId,
+  ExtraYieldRecord,
   FraudAttempt,
   FraudAttemptStatus,
   InstructorWarning,
@@ -65,6 +79,11 @@ export interface CreatorFinancialSummary {
   grossSalesKz: number;
   platformCommissionKz: number;
   netEarnedKz: number;
+  depositedKz: number;
+  walletSpentKz: number;
+  lockedYieldKz: number;
+  maturedYieldReturnKz: number;
+  maturedYieldBonusKz: number;
   penaltiesKz: number;
   paidOutKz: number;
   withdrawnGrossKz: number;
@@ -86,6 +105,19 @@ interface PlatformContextValue {
   suspendedNotice: string | null;
   isMainAdminBootstrapped: boolean;
   signInWithGoogle: () => Promise<ActionResult>;
+  registerWithPhone: (payload: {
+    name: string;
+    username: string;
+    phone: string;
+    password: string;
+    confirmPassword: string;
+    role: 'student' | 'instructor' | 'seller';
+    termsAccepted: boolean;
+  }) => Promise<ActionResult>;
+  loginWithPhone: (payload: {
+    phone: string;
+    password: string;
+  }) => Promise<ActionResult>;
   completeRegistration: (payload: {
     name: string;
     phone: string;
@@ -116,7 +148,7 @@ interface PlatformContextValue {
     imageUrl: string;
     initialModuleTitle: string;
     initialLesson: Omit<Lesson, 'id'>;
-  }) => Promise<ActionResult>;
+  }) => Promise<ActionResult & { courseId?: string }>;
   updateCourse: (
     courseId: string,
     updates: Partial<Pick<Course, 'title' | 'category' | 'description' | 'priceKz' | 'imageUrl'>>
@@ -128,6 +160,12 @@ interface PlatformContextValue {
     courseId: string,
     moduleId: string,
     lesson: Omit<Lesson, 'id'>
+  ) => Promise<ActionResult>;
+  updateLessonInModule: (
+    courseId: string,
+    moduleId: string,
+    lessonId: string,
+    updates: Omit<Lesson, 'id'>
   ) => Promise<ActionResult>;
   deleteLessonFromModule: (
     courseId: string,
@@ -159,13 +197,18 @@ interface PlatformContextValue {
   purchaseCourse: (
     courseId: string,
     paymentMethod: string,
-    paymentReference: string
+    paymentReference: string,
+    proof?: { proofUrl?: string; proofFileName?: string }
   ) => Promise<ActionResult>;
   purchaseBook: (
     bookId: string,
     paymentMethod: string,
-    paymentReference: string
+    paymentReference: string,
+    proof?: { proofUrl?: string; proofFileName?: string }
   ) => Promise<ActionResult>;
+  approveOrder: (orderId: string) => Promise<ActionResult>;
+  rejectOrder: (orderId: string, reason: string) => Promise<ActionResult>;
+  hasPendingOrder: (itemType: 'course' | 'book', itemId: string, buyerId?: string) => boolean;
   toggleLessonComplete: (courseId: string, lessonId: string) => Promise<ActionResult>;
   getEnrollment: (courseId: string, studentId?: string) => Enrollment | undefined;
   isEnrolled: (courseId: string, studentId?: string) => boolean;
@@ -191,6 +234,45 @@ interface PlatformContextValue {
     method: WithdrawalRecord['method'];
     destination: string;
   }) => Promise<ActionResult & { withdrawal?: WithdrawalRecord }>;
+  createDeposit: (payload: {
+    amountKz: number;
+    method: DepositRecord['method'];
+    reference: string;
+    proofUrl: string;
+    proofFileName: string;
+    notes?: string;
+  }) => Promise<ActionResult & { deposit?: DepositRecord }>;
+  approveDeposit: (depositId: string) => Promise<ActionResult>;
+  rejectDeposit: (depositId: string, reason: string) => Promise<ActionResult>;
+  createExtraYield: (payload: {
+    planId: ExtraYieldPlanId;
+    principalKz: number;
+    fundingMethod: ExtraYieldRecord['fundingMethod'];
+    reference?: string;
+    proofUrl?: string;
+    proofFileName?: string;
+    notes?: string;
+  }) => Promise<ActionResult & { extraYield?: ExtraYieldRecord }>;
+  approveExtraYield: (yieldId: string) => Promise<ActionResult>;
+  rejectExtraYield: (yieldId: string, reason: string) => Promise<ActionResult>;
+  adminManageExtraYield: (
+    yieldId: string,
+    action: 'pause' | 'resume' | 'settle' | 'cancel',
+    notes?: string
+  ) => Promise<ActionResult>;
+  settleExtraYield: (yieldId: string) => Promise<ActionResult>;
+  setExtraYieldsEnabled: (enabled: boolean, reason?: string) => Promise<ActionResult>;
+  submitTransferProof: (payload: {
+    category: BankTransferProof['category'];
+    amountKz: number;
+    method: BankTransferProof['method'];
+    reference: string;
+    proofUrl: string;
+    proofFileName: string;
+    notes?: string;
+  }) => Promise<ActionResult & { transferProof?: BankTransferProof }>;
+  approveTransferProof: (proofId: string) => Promise<ActionResult>;
+  rejectTransferProof: (proofId: string, reason: string) => Promise<ActionResult>;
 
   // Admin Governance & Users
   setUserAccountStatus: (
@@ -254,6 +336,9 @@ const EMPTY_STATE: PlatformState = {
   warnings: [],
   payouts: [],
   withdrawals: [],
+  deposits: [],
+  extraYields: [],
+  transferProofs: [],
   messages: [],
   complaints: [],
   adminRequests: [],
@@ -276,6 +361,63 @@ function clampStr(val: string | undefined, max: number): string {
   return s.length > max ? s.slice(0, max) : s;
 }
 
+function normalizePhoneE164(raw: string): string | null {
+  let cleaned = raw.replace(/[\s\-().]/g, '');
+  if (!cleaned) return null;
+  if (cleaned.startsWith('00')) {
+    cleaned = '+' + cleaned.slice(2);
+  } else if (cleaned.startsWith('244') && cleaned.length === 12) {
+    cleaned = '+' + cleaned;
+  } else if (/^0(9\d{8})$/.test(cleaned)) {
+    cleaned = '+244' + cleaned.slice(1);
+  } else if (!cleaned.startsWith('+') && /^9\d{8}$/.test(cleaned)) {
+    cleaned = '+244' + cleaned;
+  } else if (!cleaned.startsWith('+')) {
+    cleaned = '+' + cleaned;
+  }
+  return /^\+[1-9]\d{7,14}$/.test(cleaned) ? cleaned : null;
+}
+
+function mapPhoneAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  switch (code) {
+    case 'auth/operation-not-allowed':
+    case 'auth/admin-restricted-operation':
+      return 'O login por telefone sem código precisa que o provedor "Email/Password" esteja ativado na Consola Firebase (Authentication > Sign-in method > Email/Password > Ativar). Sem isso ativo no Firebase, apenas a Conta Google entra diretamente.';
+    case 'auth/unauthorized-domain': {
+      const currentHost =
+        typeof window !== 'undefined' && window.location.hostname
+          ? window.location.hostname
+          : 'klassora.vercel.app';
+      return `Domínio "${currentHost}" não autorizado no Firebase Authentication. Adicione "${currentHost}" em Firebase Console > Authentication > Settings > Authorized domains.`;
+    }
+    case 'auth/email-already-in-use':
+      return 'Este número de telefone já possui uma conta registada. Use a opção "Entrar" acima para aceder à sua conta.';
+    case 'auth/invalid-email':
+      return 'Número de telefone inválido. Use 9 dígitos de Angola (ex: 923 000 000) ou formato internacional (+244...).';
+    case 'auth/weak-password':
+      return 'A palavra-passe deve ter pelo menos 6 caracteres.';
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+      return 'Número de telefone ou palavra-passe incorretos. Verifique os dados ou clique em "Criar Conta".';
+    case 'auth/network-request-failed':
+      return 'Falha de ligação à internet ao contactar o Firebase. Verifique a sua rede e tente novamente.';
+    case 'auth/too-many-requests':
+      return 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
+    case 'permission-denied':
+      return 'Permissão recusada ao gravar o perfil no Firestore. Verifique os dados preenchidos ou tente novamente.';
+    default:
+      if (err instanceof Error && err.message.includes('permission-denied')) {
+        return 'Permissão recusada ao gravar o perfil no Firestore. Verifique se todos os campos são válidos.';
+      }
+      return err instanceof Error ? err.message : 'Não foi possível concluir o acesso com telefone.';
+  }
+}
+
 function mergeById<T extends { id: string }>(...lists: T[][]): T[] {
   const map = new Map<string, T>();
   for (const list of lists) {
@@ -293,6 +435,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [userDocChecked, setUserDocChecked] = useState(false);
   const [suspendedNotice, setSuspendedNotice] = useState<string | null>(null);
   const [sessionPwdUnlocked, setSessionPwdUnlocked] = useState(false);
+  const [registrationInProgress, setRegistrationInProgress] = useState(false);
 
   // Cloud state slices
   const [publicCourses, setPublicCourses] = useState<Course[]>([]);
@@ -310,6 +453,10 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [warnings, setWarnings] = useState<InstructorWarning[]>([]);
   const [payouts, setPayouts] = useState<PayoutRecord[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRecord[]>([]);
+  const [deposits, setDeposits] = useState<DepositRecord[]>([]);
+  const [extraYields, setExtraYields] = useState<ExtraYieldRecord[]>([]);
+  const [transferProofs, setTransferProofs] = useState<BankTransferProof[]>([]);
+  const settlingYieldIdsRef = useRef<Set<string>>(new Set());
   const [sentMessages, setSentMessages] = useState<InternalMessage[]>([]);
   const [receivedMessages, setReceivedMessages] = useState<InternalMessage[]>([]);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
@@ -319,8 +466,70 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [platformStatus, setPlatformStatus] = useState<PlatformSettings>({
     id: 'global',
     isNeutralized: false,
+    extraYieldsEnabled: true,
     updatedAt: '',
   });
+  const [fatalListenerError, setFatalListenerError] = useState<Error | null>(null);
+
+  if (fatalListenerError) {
+    throw fatalListenerError;
+  }
+
+  const handleSnapshotError = useCallback(
+    (
+      err: unknown,
+      operationType: OperationType,
+      path: string | null,
+      requiresAuth = true
+    ) => {
+      if (requiresAuth && !auth.currentUser) return;
+      if (isTransientFirestoreError(err)) return;
+      if (isFirestorePermissionError(err)) {
+        try {
+          handleFirestoreError(err, operationType, path);
+        } catch (wrappedErr) {
+          setFatalListenerError(
+            wrappedErr instanceof Error ? wrappedErr : new Error(String(wrappedErr))
+          );
+        }
+      }
+    },
+    []
+  );
+
+  const handleMutationError = useCallback(
+    (
+      err: unknown,
+      operationType: OperationType,
+      path: string | null,
+      fallbackMessage: string
+    ): ActionResult => {
+      if (!auth.currentUser) {
+        return { ok: false, message: 'Sessão encerrada. Inicie sessão novamente.' };
+      }
+      if (isTransientFirestoreError(err)) {
+        return {
+          ok: false,
+          message: 'Sem ligação estável ao servidor. Verifique a sua internet e tente novamente.',
+        };
+      }
+      if (isFirestorePermissionError(err)) {
+        try {
+          handleFirestoreError(err, operationType, path);
+        } catch {
+          // Structured error logged for diagnostics without crashing event callers
+        }
+        return {
+          ok: false,
+          message:
+            'Operação não autorizada pelas regras de segurança ou dados inválidos. Verifique os campos e tente novamente.',
+        };
+      }
+      const msg = err instanceof Error && err.message ? err.message : fallbackMessage;
+      return { ok: false, message: msg };
+    },
+    []
+  );
 
   // 1. Auth Listener
   useEffect(() => {
@@ -354,7 +563,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         });
         setPublicCourses(items);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'courses')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'courses', false)
     );
 
     const qBooks = query(collection(db, 'books'), where('status', '==', 'published'));
@@ -371,7 +580,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         });
         setPublicBooks(items);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'books')
+      (err) => handleSnapshotError(err, OperationType.LIST, 'books', false)
     );
 
     const unsubPlatformSettings = onSnapshot(
@@ -388,17 +597,22 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             neutralizedAt: data.neutralizedAt ? toIso(data.neutralizedAt) : undefined,
             reactivatedByName: data.reactivatedByName ? String(data.reactivatedByName) : undefined,
             reactivatedAt: data.reactivatedAt ? toIso(data.reactivatedAt) : undefined,
+            extraYieldsEnabled: data.extraYieldsEnabled !== false,
+            extraYieldsPausedReason: data.extraYieldsPausedReason
+              ? String(data.extraYieldsPausedReason)
+              : undefined,
             updatedAt: toIso(data.updatedAt),
           });
         } else {
           setPlatformStatus({
             id: 'global',
             isNeutralized: false,
+            extraYieldsEnabled: true,
             updatedAt: '',
           });
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, 'platformSettings/global')
+      (err) => handleSnapshotError(err, OperationType.GET, 'platformSettings/global', false)
     );
 
     return () => {
@@ -420,6 +634,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const u: User = {
             id: snap.id,
             name: String(data.name || ''),
+            username: data.username ? String(data.username) : undefined,
             email: String(data.email || ''),
             phone: String(data.phone || ''),
             secondPassword: data.secondPassword ? String(data.secondPassword) : undefined,
@@ -459,10 +674,10 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         setUserDocChecked(true);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`)
+      (err) => handleSnapshotError(err, OperationType.GET, `users/${firebaseUser.uid}`, true)
     );
     return () => unsub();
-  }, [authReady, firebaseUser]);
+  }, [authReady, firebaseUser, handleSnapshotError]);
 
   // 4. Role-Scoped Authenticated Firestore Listeners
   useEffect(() => {
@@ -480,6 +695,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setWarnings([]);
       setPayouts([]);
       setWithdrawals([]);
+      setDeposits([]);
+      setExtraYields([]);
+      setTransferProofs([]);
       setSentMessages([]);
       setReceivedMessages([]);
       setComplaints([]);
@@ -491,7 +709,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     const uid = currentUser.id;
     const isAdmin = currentUser.role === 'main_admin' || currentUser.role === 'aux_admin';
-    const isCreator = currentUser.role === 'instructor' || currentUser.role === 'seller';
+    // Dual-role support: every student can also act as instructor/seller and vice-versa
+    const isCreator = !isAdmin;
     const unsubs: (() => void)[] = [];
 
     // Public Directory (active profiles without PII, or all if admin)
@@ -508,6 +727,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               return {
                 id: d.id,
                 name: String(data.name || ''),
+                username: data.username ? String(data.username) : undefined,
                 email: '',
                 phone: '',
                 role: data.role as UserRole,
@@ -520,7 +740,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             })
           );
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'publicProfiles')
+        (err) => handleSnapshotError(err, OperationType.LIST, 'publicProfiles')
       )
     );
 
@@ -532,7 +752,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setReceivedMessages(
             snap.docs.map((d) => ({ ...(d.data() as InternalMessage), id: d.id, createdAt: toIso(d.data().createdAt) }))
           ),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
+        (err) => handleSnapshotError(err, OperationType.LIST, 'messages')
       )
     );
     unsubs.push(
@@ -542,7 +762,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setSentMessages(
             snap.docs.map((d) => ({ ...(d.data() as InternalMessage), id: d.id, createdAt: toIso(d.data().createdAt) }))
           ),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
+        (err) => handleSnapshotError(err, OperationType.LIST, 'messages')
       )
     );
 
@@ -552,9 +772,14 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         query(collection(db, 'orders'), where('buyerId', '==', uid)),
         (snap) =>
           setBuyerOrders(
-            snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id, createdAt: toIso(d.data().createdAt) }))
+            snap.docs.map((d) => ({
+              ...(d.data() as Order),
+              id: d.id,
+              reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+              createdAt: toIso(d.data().createdAt),
+            }))
           ),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+        (err) => handleSnapshotError(err, OperationType.LIST, 'orders')
       )
     );
     unsubs.push(
@@ -569,7 +794,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               lastAccessedAt: toIso(d.data().lastAccessedAt),
             }))
           ),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+        (err) => handleSnapshotError(err, OperationType.LIST, 'enrollments')
       )
     );
     unsubs.push(
@@ -579,7 +804,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setStudentCertificates(
             snap.docs.map((d) => ({ ...(d.data() as Certificate), id: d.id, issuedAt: toIso(d.data().issuedAt) }))
           ),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
+        (err) => handleSnapshotError(err, OperationType.LIST, 'certificates')
       )
     );
 
@@ -597,7 +822,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 updatedAt: toIso(d.data().updatedAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'users')
         ),
         onSnapshot(
           collection(db, 'courses'),
@@ -610,7 +835,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 updatedAt: toIso(d.data().updatedAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'courses')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'courses')
         ),
         onSnapshot(
           collection(db, 'books'),
@@ -618,15 +843,20 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             setMyBooks(
               snap.docs.map((d) => ({ ...(d.data() as Book), id: d.id, createdAt: toIso(d.data().createdAt) }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'books')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'books')
         ),
         onSnapshot(
           collection(db, 'orders'),
           (snap) =>
             setSellerOrders(
-              snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id, createdAt: toIso(d.data().createdAt) }))
+              snap.docs.map((d) => ({
+                ...(d.data() as Order),
+                id: d.id,
+                reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+              }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'orders')
         ),
         onSnapshot(
           collection(db, 'enrollments'),
@@ -639,7 +869,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 lastAccessedAt: toIso(d.data().lastAccessedAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'enrollments')
         ),
         onSnapshot(
           collection(db, 'certificates'),
@@ -647,7 +877,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             setInstructorCertificates(
               snap.docs.map((d) => ({ ...(d.data() as Certificate), id: d.id, issuedAt: toIso(d.data().issuedAt) }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'certificates')
         ),
         onSnapshot(
           collection(db, 'warnings'),
@@ -660,7 +890,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 createdAt: toIso(d.data().createdAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'warnings')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'warnings')
         ),
         onSnapshot(
           collection(db, 'payouts'),
@@ -668,7 +898,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             setPayouts(
               snap.docs.map((d) => ({ ...(d.data() as PayoutRecord), id: d.id, createdAt: toIso(d.data().createdAt) }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payouts')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'payouts')
         ),
         onSnapshot(
           collection(db, 'withdrawals'),
@@ -680,7 +910,36 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 createdAt: toIso(d.data().createdAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawals')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'withdrawals')
+        ),
+        onSnapshot(
+          collection(db, 'deposits'),
+          (snap) =>
+            setDeposits(
+              snap.docs.map((d) => ({
+                ...(d.data() as DepositRecord),
+                id: d.id,
+                reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+              }))
+            ),
+          (err) => handleSnapshotError(err, OperationType.LIST, 'deposits')
+        ),
+        onSnapshot(
+          collection(db, 'extraYields'),
+          (snap) =>
+            setExtraYields(
+              snap.docs.map((d) => ({
+                ...(d.data() as ExtraYieldRecord),
+                id: d.id,
+                maturityAt: toIso(d.data().maturityAt),
+                approvedAt: d.data().approvedAt ? toIso(d.data().approvedAt) : undefined,
+                reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+                creditedAt: d.data().creditedAt ? toIso(d.data().creditedAt) : undefined,
+              }))
+            ),
+          (err) => handleSnapshotError(err, OperationType.LIST, 'extraYields')
         ),
         onSnapshot(
           collection(db, 'complaints'),
@@ -693,7 +952,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 updatedAt: toIso(d.data().updatedAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'complaints')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'complaints')
         ),
         onSnapshot(
           collection(db, 'adminRequests'),
@@ -706,7 +965,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 createdAt: toIso(d.data().createdAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'adminRequests')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'adminRequests')
         ),
         onSnapshot(
           collection(db, 'auditLogs'),
@@ -716,7 +975,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 .map((d) => ({ ...(d.data() as AuditLog), id: d.id, createdAt: toIso(d.data().createdAt) }))
                 .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'auditLogs')
         )
       );
       if (currentUser.role === 'main_admin') {
@@ -734,11 +993,39 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                   }))
                   .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
               ),
-            (err) => handleFirestoreError(err, OperationType.LIST, 'fraudAttempts')
+            (err) => handleSnapshotError(err, OperationType.LIST, 'fraudAttempts')
+          ),
+          onSnapshot(
+            collection(db, 'transferProofs'),
+            (snap) =>
+              setTransferProofs(
+                snap.docs.map((d) => ({
+                  ...(d.data() as BankTransferProof),
+                  id: d.id,
+                  reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                  createdAt: toIso(d.data().createdAt),
+                }))
+              ),
+            (err) => handleSnapshotError(err, OperationType.LIST, 'transferProofs')
           )
         );
       } else {
         setFraudAttempts([]);
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'transferProofs'), where('userId', '==', uid)),
+            (snap) =>
+              setTransferProofs(
+                snap.docs.map((d) => ({
+                  ...(d.data() as BankTransferProof),
+                  id: d.id,
+                  reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                  createdAt: toIso(d.data().createdAt),
+                }))
+              ),
+            (err) => handleSnapshotError(err, OperationType.LIST, 'transferProofs')
+          )
+        );
       }
     } else {
       // Non-admin complaints (own only) & personal withdrawals/orders/payouts
@@ -754,7 +1041,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 updatedAt: toIso(d.data().updatedAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'complaints')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'complaints')
         ),
         onSnapshot(
           query(collection(db, 'withdrawals'), where('userId', '==', uid)),
@@ -766,15 +1053,62 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 createdAt: toIso(d.data().createdAt),
               }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawals')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'withdrawals')
+        ),
+        onSnapshot(
+          query(collection(db, 'deposits'), where('userId', '==', uid)),
+          (snap) =>
+            setDeposits(
+              snap.docs.map((d) => ({
+                ...(d.data() as DepositRecord),
+                id: d.id,
+                reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+              }))
+            ),
+          (err) => handleSnapshotError(err, OperationType.LIST, 'deposits')
+        ),
+        onSnapshot(
+          query(collection(db, 'extraYields'), where('userId', '==', uid)),
+          (snap) =>
+            setExtraYields(
+              snap.docs.map((d) => ({
+                ...(d.data() as ExtraYieldRecord),
+                id: d.id,
+                maturityAt: toIso(d.data().maturityAt),
+                approvedAt: d.data().approvedAt ? toIso(d.data().approvedAt) : undefined,
+                reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+                creditedAt: d.data().creditedAt ? toIso(d.data().creditedAt) : undefined,
+              }))
+            ),
+          (err) => handleSnapshotError(err, OperationType.LIST, 'extraYields')
+        ),
+        onSnapshot(
+          query(collection(db, 'transferProofs'), where('userId', '==', uid)),
+          (snap) =>
+            setTransferProofs(
+              snap.docs.map((d) => ({
+                ...(d.data() as BankTransferProof),
+                id: d.id,
+                reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+              }))
+            ),
+          (err) => handleSnapshotError(err, OperationType.LIST, 'transferProofs')
         ),
         onSnapshot(
           query(collection(db, 'orders'), where('sellerId', '==', uid)),
           (snap) =>
             setSellerOrders(
-              snap.docs.map((d) => ({ ...(d.data() as Order), id: d.id, createdAt: toIso(d.data().createdAt) }))
+              snap.docs.map((d) => ({
+                ...(d.data() as Order),
+                id: d.id,
+                reviewedAt: d.data().reviewedAt ? toIso(d.data().reviewedAt) : undefined,
+                createdAt: toIso(d.data().createdAt),
+              }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'orders')
         ),
         onSnapshot(
           query(collection(db, 'payouts'), where('recipientId', '==', uid)),
@@ -782,7 +1116,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             setPayouts(
               snap.docs.map((d) => ({ ...(d.data() as PayoutRecord), id: d.id, createdAt: toIso(d.data().createdAt) }))
             ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payouts')
+          (err) => handleSnapshotError(err, OperationType.LIST, 'payouts')
         )
       );
 
@@ -799,7 +1133,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                   updatedAt: toIso(d.data().updatedAt),
                 }))
               ),
-            (err) => handleFirestoreError(err, OperationType.LIST, 'courses')
+            (err) => handleSnapshotError(err, OperationType.LIST, 'courses')
           ),
           onSnapshot(
             query(collection(db, 'books'), where('sellerId', '==', uid)),
@@ -807,7 +1141,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               setMyBooks(
                 snap.docs.map((d) => ({ ...(d.data() as Book), id: d.id, createdAt: toIso(d.data().createdAt) }))
               ),
-            (err) => handleFirestoreError(err, OperationType.LIST, 'books')
+            (err) => handleSnapshotError(err, OperationType.LIST, 'books')
           ),
           onSnapshot(
             query(collection(db, 'enrollments'), where('instructorId', '==', uid)),
@@ -820,7 +1154,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                   lastAccessedAt: toIso(d.data().lastAccessedAt),
                 }))
               ),
-            (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+            (err) => handleSnapshotError(err, OperationType.LIST, 'enrollments')
           ),
           onSnapshot(
             query(collection(db, 'certificates'), where('instructorId', '==', uid)),
@@ -828,7 +1162,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               setInstructorCertificates(
                 snap.docs.map((d) => ({ ...(d.data() as Certificate), id: d.id, issuedAt: toIso(d.data().issuedAt) }))
               ),
-            (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
+            (err) => handleSnapshotError(err, OperationType.LIST, 'certificates')
           ),
           onSnapshot(
             query(collection(db, 'warnings'), where('instructorId', '==', uid)),
@@ -841,7 +1175,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                   createdAt: toIso(d.data().createdAt),
                 }))
               ),
-            (err) => handleFirestoreError(err, OperationType.LIST, 'warnings')
+            (err) => handleSnapshotError(err, OperationType.LIST, 'warnings')
           )
         );
       }
@@ -850,7 +1184,54 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, firebaseUser, currentUser]);
+  }, [authReady, firebaseUser, currentUser, handleSnapshotError]);
+
+  // 4b. Auto-settle matured Extra Yields into Digital Wallet when combined term expires
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !currentUser || currentUser.status !== 'active') return;
+
+    const checkAndSettleMatured = async () => {
+      const nowMs = Date.now();
+      const dueItems = extraYields.filter(
+        (y) =>
+          y.userId === currentUser.id &&
+          y.status === 'active' &&
+          new Date(y.maturityAt).getTime() <= nowMs &&
+          !settlingYieldIdsRef.current.has(y.id)
+      );
+
+      for (const item of dueItems) {
+        settlingYieldIdsRef.current.add(item.id);
+        try {
+          await updateDoc(doc(db, 'extraYields', item.id), {
+            status: 'matured',
+            creditedAt: serverTimestamp(),
+          });
+          const logId = generateId('LOG');
+          await setDoc(doc(db, 'auditLogs', logId), {
+            id: logId,
+            actorId: currentUser.id,
+            actorName: clampStr(currentUser.name || 'Utilizador KLASSORA', 120),
+            actorRole: currentUser.role,
+            action: 'Rendimento Extra Creditado Automaticamente',
+            details: clampStr(
+              `Prazo concluído (${item.planName}). ${item.totalReturnKz.toLocaleString('pt-AO')} Kz (${item.principalKz.toLocaleString('pt-AO')} Kz + acréscimo de ${item.bonusKz.toLocaleString('pt-AO')} Kz) creditado automaticamente na carteira digital.`,
+              1000
+            ),
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          settlingYieldIdsRef.current.delete(item.id);
+        }
+      }
+    };
+
+    void checkAndSettleMatured();
+    const timer = window.setInterval(() => {
+      void checkAndSettleMatured();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [authReady, firebaseUser, currentUser, extraYields]);
 
   // Combined reactive state
   const state: PlatformState = {
@@ -870,6 +1251,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     warnings: warnings.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     payouts: payouts.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     withdrawals: withdrawals.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    deposits: deposits.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    extraYields: extraYields.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    transferProofs: transferProofs.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     messages: mergeById(receivedMessages, sentMessages).sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt)
     ),
@@ -887,7 +1271,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     Boolean(firebaseUser) &&
     userDocChecked &&
     !currentUser &&
-    !suspendedNotice;
+    !suspendedNotice &&
+    !registrationInProgress;
   const needsPasswordUnlock =
     authReady &&
     Boolean(currentUser) &&
@@ -898,19 +1283,18 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const writeAuditLog = useCallback(async (actor: User, action: string, details: string) => {
     const id = generateId('LOG');
-    const path = `auditLogs/${id}`;
     try {
       await setDoc(doc(db, 'auditLogs', id), {
         id,
         actorId: actor.id,
-        actorName: clampStr(actor.name, 120),
+        actorName: clampStr(actor.name || 'Utilizador KLASSORA', 120),
         actorRole: actor.role,
-        action: clampStr(action, 120),
-        details: clampStr(details, 1000),
+        action: clampStr(action, 120) || 'Ação na Plataforma',
+        details: clampStr(details, 1000) || 'Registo de operação.',
         createdAt: serverTimestamp(),
       });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, path);
+    } catch {
+      // Registo secundário de auditoria nunca deve interromper uma operação principal já concluída
     }
   }, []);
 
@@ -951,9 +1335,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Catálogo inicial publicado na nuvem com sucesso!' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'courses');
+      return handleMutationError(err, OperationType.WRITE, 'courses', 'Erro ao publicar catálogo inicial.');
     }
-  }, [currentUser, writeAuditLog]);
+  }, [currentUser, writeAuditLog, handleMutationError]);
 
   const signInWithGoogle = async (): Promise<ActionResult> => {
     try {
@@ -965,6 +1349,16 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code || '')
           : '';
+      if (code === 'auth/unauthorized-domain') {
+        const currentHost =
+          typeof window !== 'undefined' && window.location.hostname
+            ? window.location.hostname
+            : 'klassora.vercel.app';
+        return {
+          ok: false,
+          message: `Domínio "${currentHost}" ainda não autorizado no Firebase Authentication. Adicione "${currentHost}" em Firebase Console > Authentication > Settings > Authorized domains.`,
+        };
+      }
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         return {
           ok: false,
@@ -977,8 +1371,177 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           message: 'O navegador bloqueou a janela de login Google. Permita pop-ups para este site e tente novamente.',
         };
       }
+      if (code === 'auth/network-request-failed') {
+        return {
+          ok: false,
+          message: 'Falha de ligação à internet ao contactar a autenticação Firebase. Verifique a sua rede e tente novamente.',
+        };
+      }
+      if (code === 'auth/web-storage-unsupported') {
+        return {
+          ok: false,
+          message: 'O seu navegador está a bloquear cookies ou armazenamento local necessários para manter a sessão. Ative os cookies e tente novamente.',
+        };
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          ok: false,
+          message: 'O provedor Google não está ativado na Consola Firebase (Authentication > Sign-in method).',
+        };
+      }
       const msg = err instanceof Error ? err.message : 'Erro ao iniciar sessão com Google.';
       return { ok: false, message: msg };
+    }
+  };
+
+  const registerWithPhone: PlatformContextValue['registerWithPhone'] = async (payload) => {
+    if (!payload.termsAccepted) {
+      return {
+        ok: false,
+        message: 'Leia a política da plataforma e clique em "Concordo com os termos" para criar a conta.',
+      };
+    }
+
+    const cleanName = clampStr(payload.name, 120);
+    if (cleanName.length < 2) {
+      return { ok: false, message: 'Indique o seu nome completo (mínimo 2 caracteres).' };
+    }
+
+    const cleanUsername = clampStr(payload.username, 60);
+    if (cleanUsername.length < 2) {
+      return { ok: false, message: 'Indique um nome de usuário (mínimo 2 caracteres).' };
+    }
+
+    const e164 = normalizePhoneE164(payload.phone);
+    if (!e164) {
+      return {
+        ok: false,
+        message:
+          'Número de telefone inválido. Escreva 9 dígitos de Angola (ex: 923 000 000) ou o formato internacional (+244...).',
+      };
+    }
+
+    if (!payload.password || payload.password.length < 6) {
+      return { ok: false, message: 'A palavra-passe deve ter pelo menos 6 caracteres.' };
+    }
+
+    if (payload.password !== payload.confirmPassword) {
+      return { ok: false, message: 'As palavras-passe não coincidem. Confirme corretamente.' };
+    }
+
+    const digits = e164.replace(/\D/g, '');
+    const authEmail = `tel.${digits}@phone.klassora.ao`;
+    const cleanPhone = clampStr(e164, 40);
+    const assignedRole: UserRole =
+      payload.role === 'instructor' || payload.role === 'seller' ? payload.role : 'student';
+
+    setSuspendedNotice(null);
+    setRegistrationInProgress(true);
+    let createdAuthUser: FirebaseUser | null = null;
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
+      createdAuthUser = cred.user;
+      const uid = cred.user.uid;
+
+      const batch = writeBatch(db);
+      const userData: Record<string, unknown> = {
+        id: uid,
+        name: cleanName,
+        username: cleanUsername,
+        email: '',
+        phone: cleanPhone,
+        role: assignedRole,
+        status: 'active',
+        termsAccepted: true,
+        termsAcceptedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      const pubData: Record<string, unknown> = {
+        id: uid,
+        name: cleanName,
+        username: cleanUsername,
+        role: assignedRole,
+        status: 'active',
+        createdAt: serverTimestamp(),
+      };
+
+      batch.set(doc(db, 'users', uid), userData);
+      batch.set(doc(db, 'publicProfiles', uid), pubData);
+      await batch.commit();
+
+      const nowIso = new Date().toISOString();
+      const tempUser: User = {
+        id: uid,
+        name: cleanName,
+        username: cleanUsername,
+        email: '',
+        phone: cleanPhone,
+        role: assignedRole,
+        status: 'active',
+        termsAccepted: true,
+        termsAcceptedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      // Atualiza imediatamente o perfil em memória para abrir o painel/perfil sem esperar pelo snapshot
+      setFirebaseUser(cred.user);
+      setSessionPwdUnlocked(true);
+      setUserDocChecked(true);
+      setCurrentUser(tempUser);
+
+      try {
+        await writeAuditLog(
+          tempUser,
+          'Novo Cadastro com Telefone',
+          `Conta criada diretamente com número de telefone ${cleanPhone} (usuário: @${cleanUsername}) como ${getRoleLabel(assignedRole)}.`
+        );
+      } catch {
+        // Registo de auditoria não deve bloquear a entrada do utilizador recém-criado
+      }
+
+      return { ok: true, message: 'Conta criada com sucesso! Bem-vindo à KLASSORA.' };
+    } catch (err) {
+      if (createdAuthUser) {
+        try {
+          await deleteUser(createdAuthUser);
+        } catch {
+          try {
+            await signOut(auth);
+          } catch {
+            // ignore cleanup errors
+          }
+        }
+      }
+      return { ok: false, message: mapPhoneAuthError(err) };
+    } finally {
+      setRegistrationInProgress(false);
+    }
+  };
+
+  const loginWithPhone: PlatformContextValue['loginWithPhone'] = async (payload) => {
+    setSuspendedNotice(null);
+    const e164 = normalizePhoneE164(payload.phone);
+    if (!e164) {
+      return {
+        ok: false,
+        message:
+          'Número de telefone inválido. Escreva 9 dígitos de Angola (ex: 923 000 000) ou o formato internacional (+244...).',
+      };
+    }
+
+    if (!payload.password) {
+      return { ok: false, message: 'Introduza a sua palavra-passe.' };
+    }
+
+    const authEmail = `tel.${e164.replace(/\D/g, '')}@phone.klassora.ao`;
+    try {
+      await signInWithEmailAndPassword(auth, authEmail, payload.password);
+      return { ok: true, message: 'Sessão iniciada com sucesso.' };
+    } catch (err) {
+      return { ok: false, message: mapPhoneAuthError(err) };
     }
   };
 
@@ -1046,6 +1609,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       batch.set(doc(db, 'publicProfiles', uid), pubData);
       await batch.commit();
 
+      const nowIso = new Date().toISOString();
       const tempUser: User = {
         id: uid,
         name: cleanName,
@@ -1055,14 +1619,26 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         status: 'active',
         bio: cleanBio,
         termsAccepted: true,
-        termsAcceptedAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
+        termsAcceptedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
-      await writeAuditLog(
-        tempUser,
-        'Novo Registo na Nuvem',
-        `Conta criada como ${getRoleLabel(assignedRole)} (${cleanEmail || cleanPhone}) com aceitação dos termos.`
-      );
+      setSuspendedNotice(null);
+      if (!cleanSecondPwd) {
+        setSessionPwdUnlocked(true);
+      }
+      setUserDocChecked(true);
+      setCurrentUser(tempUser);
+
+      try {
+        await writeAuditLog(
+          tempUser,
+          'Novo Registo na Nuvem',
+          `Conta criada como ${getRoleLabel(assignedRole)} (${cleanEmail || cleanPhone}) com aceitação dos termos.`
+        );
+      } catch {
+        // Registo de auditoria não deve bloquear a entrada do utilizador
+      }
 
       // Auto-seed starter catalog when the Principal Admin initializes the empty database
       if (assignedRole === 'main_admin') {
@@ -1090,7 +1666,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       return { ok: true, message: 'Registo concluído com sucesso na nuvem KLASSORA!' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+      return handleMutationError(err, OperationType.CREATE, `users/${uid}`, 'Erro ao concluir registo na nuvem.');
     }
   };
 
@@ -1104,31 +1680,44 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     setSessionPwdUnlocked(false);
     setSuspendedNotice(null);
-    await signOut(auth);
+    setCurrentUser(null);
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore signOut errors during cleanup
+    }
   };
 
   const updateProfile: PlatformContextValue['updateProfile'] = async (updates) => {
     if (!currentUser) return { ok: false, message: 'Inicie sessão primeiro.' };
     const cleanName = clampStr(updates.name, 120) || currentUser.name;
-    const cleanPhone = clampStr(updates.phone, 40);
+    if (cleanName.length < 2) {
+      return { ok: false, message: 'O nome deve ter pelo menos 2 caracteres.' };
+    }
+    const cleanPhone = clampStr(updates.phone, 40) || currentUser.phone;
+    if (!currentUser.email && cleanPhone.length < 6) {
+      return { ok: false, message: 'Indique um número de telefone válido (mínimo 6 caracteres).' };
+    }
     const cleanBio = clampStr(updates.bio, 600);
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'users', currentUser.id), {
+      await updateDoc(doc(db, 'users', currentUser.id), {
         name: cleanName,
         phone: cleanPhone,
         bio: cleanBio,
         updatedAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'publicProfiles', currentUser.id), {
-        name: cleanName,
-        bio: cleanBio,
-      });
-      await batch.commit();
+      try {
+        await updateDoc(doc(db, 'publicProfiles', currentUser.id), {
+          name: cleanName,
+          bio: cleanBio,
+        });
+      } catch {
+        // Perfil público pode não existir em contas antigas
+      }
       await writeAuditLog(currentUser, 'Perfil Atualizado', 'Dados pessoais atualizados.');
       return { ok: true, message: 'Dados pessoais guardados com sucesso.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`);
+      return handleMutationError(err, OperationType.UPDATE, `users/${currentUser.id}`, 'Erro ao atualizar dados pessoais.');
     }
   };
 
@@ -1192,7 +1781,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Palavra-passe de segurança guardada com sucesso.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`);
+      return handleMutationError(err, OperationType.UPDATE, `users/${currentUser.id}`, 'Erro ao guardar palavra-passe de proteção.');
     }
   };
 
@@ -1318,7 +1907,13 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           'Conta suspensa automaticamente após 2 erros na palavra-passe. O Administrador Principal irá comprovar a titularidade antes de liberar a conta.',
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `fraudAttempts/${attemptId}`);
+      const res = handleMutationError(
+        err,
+        OperationType.WRITE,
+        `fraudAttempts/${attemptId}`,
+        'Erro ao registar verificação de segurança.'
+      );
+      return { ok: false, attemptsRemaining: 0, suspended: false, message: res.message };
     }
   };
 
@@ -1340,9 +1935,41 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return res;
   };
 
+  const buildCleanLesson = (lessonId: string, lesson: Omit<Lesson, 'id'>): Lesson => {
+    const clean: Lesson = {
+      id: lessonId,
+      title: clampStr(lesson.title, 140) || 'Aula',
+      durationMinutes: Math.max(1, Number(lesson.durationMinutes) || 15),
+      videoUrl: clampStr(lesson.videoUrl, 1500) || 'builtin://pending',
+      materialSummary: clampStr(lesson.materialSummary, 600) || 'Material de apoio da aula.',
+    };
+    const vName = clampStr(lesson.videoFileName, 200);
+    if (vName) clean.videoFileName = vName;
+    if (lesson.videoSourceType) clean.videoSourceType = lesson.videoSourceType;
+    const mUrl = clampStr(lesson.materialUrl, 1500);
+    if (mUrl) clean.materialUrl = mUrl;
+    const mName = clampStr(lesson.materialFileName, 200);
+    if (mName) clean.materialFileName = mName;
+    const mLabel = clampStr(lesson.materialDownloadLabel, 140);
+    if (mLabel) clean.materialDownloadLabel = mLabel;
+    return clean;
+  };
+
   const createCourse: PlatformContextValue['createCourse'] = async (payload) => {
-    if (!currentUser || !['instructor', 'main_admin', 'aux_admin'].includes(currentUser.role)) {
-      return { ok: false, message: 'Apenas formadores ou administradores podem criar cursos.' };
+    if (!currentUser || currentUser.status !== 'active') {
+      return { ok: false, message: 'Inicie sessão com uma conta ativa para criar cursos.' };
+    }
+    const cleanTitle = clampStr(payload.title, 160);
+    const cleanCategory = clampStr(payload.category, 80);
+    const cleanDesc = clampStr(payload.description, 2000);
+    if (cleanTitle.length < 3) {
+      return { ok: false, message: 'O título do curso deve ter pelo menos 3 caracteres.' };
+    }
+    if (cleanCategory.length < 2) {
+      return { ok: false, message: 'A categoria do curso deve ter pelo menos 2 caracteres.' };
+    }
+    if (cleanDesc.length < 5) {
+      return { ok: false, message: 'A descrição do curso deve ter pelo menos 5 caracteres.' };
     }
     const id = generateId('CRS');
     const initialStatus: CourseStatus =
@@ -1351,27 +1978,19 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       {
         id: generateId('MOD'),
         title: clampStr(payload.initialModuleTitle, 140) || 'Módulo 1: Introdução',
-        lessons: [
-          {
-            id: generateId('LES'),
-            title: clampStr(payload.initialLesson.title, 140) || 'Aula 1',
-            durationMinutes: Math.max(1, payload.initialLesson.durationMinutes || 15),
-            videoUrl: clampStr(payload.initialLesson.videoUrl, 500) || 'builtin://custom-01',
-            materialSummary: clampStr(payload.initialLesson.materialSummary, 600),
-          },
-        ],
+        lessons: [buildCleanLesson(generateId('LES'), payload.initialLesson)],
       },
     ];
     try {
       await setDoc(doc(db, 'courses', id), {
         id,
-        title: clampStr(payload.title, 160),
-        category: clampStr(payload.category, 80),
-        description: clampStr(payload.description, 2000),
+        title: cleanTitle,
+        category: cleanCategory,
+        description: cleanDesc,
         priceKz: Math.max(0, Math.round(payload.priceKz)),
         imageUrl: clampStr(payload.imageUrl, 450000),
         instructorId: currentUser.id,
-        instructorName: clampStr(currentUser.name, 120),
+        instructorName: clampStr(currentUser.name, 120) || 'Formador',
         status: initialStatus,
         modules,
         createdAt: serverTimestamp(),
@@ -1380,19 +1999,20 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await writeAuditLog(
         currentUser,
         'Curso Criado',
-        `Curso "${payload.title}" criado (${
+        `Curso "${cleanTitle}" criado (${
           initialStatus === 'published' ? 'Publicado' : 'Aguarda aprovação administrativa'
         }).`
       );
       return {
         ok: true,
+        courseId: id,
         message:
           initialStatus === 'published'
             ? 'Curso publicado na nuvem!'
-            : 'Curso submetido para aprovação da administração.',
+            : 'Curso submetido para aprovação da administração. Pode continuar a adicionar aulas e vídeos abaixo.',
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `courses/${id}`);
+      return handleMutationError(err, OperationType.CREATE, `courses/${id}`, 'Erro ao criar curso.');
     }
   };
 
@@ -1402,10 +2022,27 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!target) return { ok: false, message: 'Curso não encontrado.' };
     try {
       const cleanUpdates: Record<string, unknown> = { updatedAt: serverTimestamp() };
-      if (updates.title !== undefined) cleanUpdates.title = clampStr(updates.title, 160);
-      if (updates.category !== undefined) cleanUpdates.category = clampStr(updates.category, 80);
-      if (updates.description !== undefined)
-        cleanUpdates.description = clampStr(updates.description, 2000);
+      if (updates.title !== undefined) {
+        const cleanTitle = clampStr(updates.title, 160);
+        if (cleanTitle.length < 3) {
+          return { ok: false, message: 'O título do curso deve ter pelo menos 3 caracteres.' };
+        }
+        cleanUpdates.title = cleanTitle;
+      }
+      if (updates.category !== undefined) {
+        const cleanCategory = clampStr(updates.category, 80);
+        if (cleanCategory.length < 2) {
+          return { ok: false, message: 'A categoria do curso deve ter pelo menos 2 caracteres.' };
+        }
+        cleanUpdates.category = cleanCategory;
+      }
+      if (updates.description !== undefined) {
+        const cleanDesc = clampStr(updates.description, 2000);
+        if (cleanDesc.length < 5) {
+          return { ok: false, message: 'A descrição do curso deve ter pelo menos 5 caracteres.' };
+        }
+        cleanUpdates.description = cleanDesc;
+      }
       if (updates.priceKz !== undefined)
         cleanUpdates.priceKz = Math.max(0, Math.round(updates.priceKz));
       if (updates.imageUrl !== undefined) cleanUpdates.imageUrl = clampStr(updates.imageUrl, 450000);
@@ -1414,7 +2051,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await writeAuditLog(currentUser, 'Curso Editado', `Curso "${target.title}" atualizado.`);
       return { ok: true, message: 'Curso atualizado com sucesso.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+      return handleMutationError(err, OperationType.UPDATE, `courses/${courseId}`, 'Erro ao atualizar curso.');
     }
   };
 
@@ -1424,7 +2061,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!target) return { ok: false, message: 'Curso não encontrado.' };
     const isAdmin = currentUser.role === 'main_admin' || currentUser.role === 'aux_admin';
     let nextStatus = status;
-    if (!isAdmin && status === 'published' && target.status !== 'archived') {
+    if (!isAdmin && (status === 'published' || status === 'rejected')) {
       nextStatus = 'pending_approval';
     }
     try {
@@ -1439,7 +2076,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Estado do curso atualizado.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+      return handleMutationError(err, OperationType.UPDATE, `courses/${courseId}`, 'Erro ao atualizar estado do curso.');
     }
   };
 
@@ -1454,7 +2091,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         await setDoc(doc(db, 'adminRequests', reqId), {
           id: reqId,
           requestedById: currentUser.id,
-          requestedByName: clampStr(currentUser.name, 120),
+          requestedByName: clampStr(currentUser.name, 120) || 'Admin Auxiliar',
           type: 'delete_course' as AdminRequestType,
           targetId: target.id,
           targetLabel: clampStr(`Remover curso: ${target.title}`, 200),
@@ -1473,7 +2110,12 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         );
         return { ok: true, message: 'Pedido enviado para aprovação do Administrador Principal.' };
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+        return handleMutationError(
+          err,
+          OperationType.CREATE,
+          `adminRequests/${reqId}`,
+          'Erro ao submeter pedido de remoção.'
+        );
       }
     }
 
@@ -1482,7 +2124,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await writeAuditLog(currentUser, 'Curso Removido', `Curso "${target.title}" removido.`);
       return { ok: true, message: 'Curso removido com sucesso.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `courses/${courseId}`);
+      return handleMutationError(err, OperationType.DELETE, `courses/${courseId}`, 'Erro ao remover curso.');
     }
   };
 
@@ -1492,7 +2134,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!target) return { ok: false, message: 'Curso não encontrado.' };
     const newMod: CourseModule = {
       id: generateId('MOD'),
-      title: clampStr(title, 140),
+      title: clampStr(title, 140) || 'Novo Módulo',
       lessons: [],
     };
     try {
@@ -1502,7 +2144,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       return { ok: true, message: 'Módulo adicionado.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+      return handleMutationError(err, OperationType.UPDATE, `courses/${courseId}`, 'Erro ao adicionar módulo.');
     }
   };
 
@@ -1514,13 +2156,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
     const target = state.courses.find((c) => c.id === courseId);
     if (!target) return { ok: false, message: 'Curso não encontrado.' };
-    const newLesson: Lesson = {
-      ...lesson,
-      id: generateId('LES'),
-      title: clampStr(lesson.title, 140),
-      videoUrl: clampStr(lesson.videoUrl, 500) || 'builtin://lesson-video',
-      materialSummary: clampStr(lesson.materialSummary, 600),
-    };
+    const newLesson = buildCleanLesson(generateId('LES'), lesson);
     const nextModules = target.modules.map((m) =>
       m.id === moduleId ? { ...m, lessons: [...m.lessons, newLesson] } : m
     );
@@ -1529,9 +2165,38 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         modules: nextModules,
         updatedAt: serverTimestamp(),
       });
-      return { ok: true, message: 'Lição adicionada ao módulo.' };
+      return { ok: true, message: 'Aula guardada no módulo com sucesso!' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+      return handleMutationError(err, OperationType.UPDATE, `courses/${courseId}`, 'Erro ao guardar aula.');
+    }
+  };
+
+  const updateLessonInModule: PlatformContextValue['updateLessonInModule'] = async (
+    courseId,
+    moduleId,
+    lessonId,
+    updates
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.courses.find((c) => c.id === courseId);
+    if (!target) return { ok: false, message: 'Curso não encontrado.' };
+    const updatedLesson = buildCleanLesson(lessonId, updates);
+    const nextModules = target.modules.map((m) =>
+      m.id === moduleId
+        ? {
+            ...m,
+            lessons: m.lessons.map((l) => (l.id === lessonId ? updatedLesson : l)),
+          }
+        : m
+    );
+    try {
+      await updateDoc(doc(db, 'courses', courseId), {
+        modules: nextModules,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, message: 'Vídeo, material e informações da aula atualizados!' };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `courses/${courseId}`, 'Erro ao atualizar aula.');
     }
   };
 
@@ -1540,6 +2205,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     moduleId,
     lessonId
   ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
     const target = state.courses.find((c) => c.id === courseId);
     if (!target) return { ok: false, message: 'Curso não encontrado.' };
     const nextModules = target.modules.map((m) =>
@@ -1552,41 +2218,66 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       return { ok: true, message: 'Lição removida.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+      return handleMutationError(err, OperationType.UPDATE, `courses/${courseId}`, 'Erro ao remover aula.');
     }
   };
 
   const createBook: PlatformContextValue['createBook'] = async (payload) => {
-    if (
-      !currentUser ||
-      !['seller', 'instructor', 'main_admin', 'aux_admin'].includes(currentUser.role)
-    ) {
+    if (!currentUser || currentUser.status !== 'active') {
       return {
         ok: false,
-        message: 'Apenas vendedores, formadores ou administradores podem publicar livros.',
+        message: 'Inicie sessão com uma conta ativa para publicar livros.',
       };
     }
+    const cleanTitle = clampStr(payload.title, 160);
+    const cleanAuthor = clampStr(payload.author, 120);
+    const cleanCategory = clampStr(payload.category, 80);
+    const cleanDesc = clampStr(payload.description, 2000);
+    if (cleanTitle.length < 2) {
+      return { ok: false, message: 'O título do livro deve ter pelo menos 2 caracteres.' };
+    }
+    if (cleanAuthor.length < 2) {
+      return { ok: false, message: 'O nome do autor deve ter pelo menos 2 caracteres.' };
+    }
+    if (cleanCategory.length < 2) {
+      return { ok: false, message: 'A categoria do livro deve ter pelo menos 2 caracteres.' };
+    }
+    if (cleanDesc.length < 2) {
+      return { ok: false, message: 'A descrição do livro deve ter pelo menos 2 caracteres.' };
+    }
     const id = generateId('BK');
+    const initialStatus: BookStatus =
+      currentUser.role === 'main_admin' ? 'published' : 'pending_approval';
     try {
       await setDoc(doc(db, 'books', id), {
         id,
-        title: clampStr(payload.title, 160),
-        author: clampStr(payload.author, 120),
-        category: clampStr(payload.category, 80),
-        description: clampStr(payload.description, 2000),
+        title: cleanTitle,
+        author: cleanAuthor,
+        category: cleanCategory,
+        description: cleanDesc,
         priceKz: Math.max(0, Math.round(payload.priceKz)),
         format: payload.format,
         stock: Math.max(0, Math.round(payload.stock)),
         imageUrl: clampStr(payload.imageUrl, 450000),
         sellerId: currentUser.id,
-        sellerName: clampStr(currentUser.name, 120),
-        status: 'published' as BookStatus,
+        sellerName: clampStr(currentUser.name, 120) || 'Formador',
+        status: initialStatus,
         createdAt: serverTimestamp(),
       });
-      await writeAuditLog(currentUser, 'Livro Publicado', `Livro "${payload.title}" publicado.`);
-      return { ok: true, message: 'Livro publicado no catálogo!' };
+      await writeAuditLog(
+        currentUser,
+        initialStatus === 'published' ? 'Livro Publicado' : 'Livro Submetido para Aprovação',
+        `Livro "${cleanTitle}" registado com estado "${initialStatus}".`
+      );
+      return {
+        ok: true,
+        message:
+          initialStatus === 'published'
+            ? 'Livro publicado no catálogo!'
+            : 'Livro registado! Será disponibilizado no catálogo após aprovação do Administrador Principal.',
+      };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `books/${id}`);
+      return handleMutationError(err, OperationType.CREATE, `books/${id}`, 'Erro ao publicar livro.');
     }
   };
 
@@ -1595,16 +2286,71 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const target = state.books.find((b) => b.id === bookId);
     if (!target) return { ok: false, message: 'Livro não encontrado.' };
     try {
-      await updateDoc(doc(db, 'books', bookId), updates);
+      const cleanUpdates: Record<string, unknown> = {};
+      if (updates.title !== undefined) {
+        const cleanTitle = clampStr(updates.title, 160);
+        if (cleanTitle.length < 2) {
+          return { ok: false, message: 'O título do livro deve ter pelo menos 2 caracteres.' };
+        }
+        cleanUpdates.title = cleanTitle;
+      }
+      if (updates.author !== undefined) {
+        const cleanAuthor = clampStr(updates.author, 120);
+        if (cleanAuthor.length < 2) {
+          return { ok: false, message: 'O nome do autor deve ter pelo menos 2 caracteres.' };
+        }
+        cleanUpdates.author = cleanAuthor;
+      }
+      if (updates.category !== undefined) {
+        const cleanCategory = clampStr(updates.category, 80);
+        if (cleanCategory.length < 2) {
+          return { ok: false, message: 'A categoria do livro deve ter pelo menos 2 caracteres.' };
+        }
+        cleanUpdates.category = cleanCategory;
+      }
+      if (updates.description !== undefined) {
+        const cleanDesc = clampStr(updates.description, 2000);
+        if (cleanDesc.length < 2) {
+          return { ok: false, message: 'A descrição do livro deve ter pelo menos 2 caracteres.' };
+        }
+        cleanUpdates.description = cleanDesc;
+      }
+      if (updates.priceKz !== undefined) {
+        cleanUpdates.priceKz = Math.max(0, Math.round(updates.priceKz));
+      }
+      if (updates.format !== undefined) {
+        cleanUpdates.format = updates.format;
+      }
+      if (updates.stock !== undefined) {
+        cleanUpdates.stock = Math.max(0, Math.round(updates.stock));
+      }
+      if (updates.imageUrl !== undefined) {
+        cleanUpdates.imageUrl = clampStr(updates.imageUrl, 450000);
+      }
+      if (currentUser.role !== 'main_admin') {
+        cleanUpdates.status = target.status === 'archived' ? 'archived' : 'pending_approval';
+      }
+
+      if (Object.keys(cleanUpdates).length === 0) {
+        return { ok: true, message: 'Sem alterações para guardar.' };
+      }
+
+      await updateDoc(doc(db, 'books', bookId), cleanUpdates);
       await writeAuditLog(currentUser, 'Livro Atualizado', `Livro "${target.title}" editado.`);
       return { ok: true, message: 'Livro atualizado.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `books/${bookId}`);
+      return handleMutationError(err, OperationType.UPDATE, `books/${bookId}`, 'Erro ao atualizar livro.');
     }
   };
 
   const setBookStatus: PlatformContextValue['setBookStatus'] = async (bookId, status) => {
     if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    if ((status === 'published' || status === 'rejected') && currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message: 'Apenas o Administrador Principal pode aprovar ou rejeitar livros.',
+      };
+    }
     const target = state.books.find((b) => b.id === bookId);
     if (!target) return { ok: false, message: 'Livro não encontrado.' };
     try {
@@ -1616,7 +2362,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Estado do livro atualizado.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `books/${bookId}`);
+      return handleMutationError(err, OperationType.UPDATE, `books/${bookId}`, 'Erro ao atualizar estado do livro.');
     }
   };
 
@@ -1631,7 +2377,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         await setDoc(doc(db, 'adminRequests', reqId), {
           id: reqId,
           requestedById: currentUser.id,
-          requestedByName: clampStr(currentUser.name, 120),
+          requestedByName: clampStr(currentUser.name, 120) || 'Admin Auxiliar',
           type: 'delete_book' as AdminRequestType,
           targetId: target.id,
           targetLabel: clampStr(`Remover livro: ${target.title}`, 200),
@@ -1650,7 +2396,12 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         );
         return { ok: true, message: 'Pedido enviado para aprovação do Administrador Principal.' };
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+        return handleMutationError(
+          err,
+          OperationType.CREATE,
+          `adminRequests/${reqId}`,
+          'Erro ao submeter pedido de remoção.'
+        );
       }
     }
 
@@ -1659,119 +2410,356 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await writeAuditLog(currentUser, 'Livro Removido', `Livro "${target.title}" removido.`);
       return { ok: true, message: 'Livro removido com sucesso.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `books/${bookId}`);
+      return handleMutationError(err, OperationType.DELETE, `books/${bookId}`, 'Erro ao remover livro.');
     }
   };
 
   const purchaseCourse: PlatformContextValue['purchaseCourse'] = async (
     courseId,
     paymentMethod,
-    paymentReference
+    paymentReference,
+    proof
   ) => {
     if (!currentUser) return { ok: false, message: 'Inicie sessão para comprar este curso.' };
+    if (currentUser.status !== 'active') {
+      return { ok: false, message: 'A sua conta encontra-se suspensa e não pode efetuar compras.' };
+    }
+    if (platformStatus.isNeutralized && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'A plataforma está temporariamente neutralizada pelo Administrador Principal.' };
+    }
+
     const course = state.courses.find((c) => c.id === courseId);
     if (!course) return { ok: false, message: 'Curso não encontrado.' };
+    if (course.status !== 'published') {
+      return {
+        ok: false,
+        message: 'Este curso ainda aguarda aprovação do Administrador Principal para venda.',
+      };
+    }
 
     if (state.enrollments.some((e) => e.studentId === currentUser.id && e.courseId === courseId)) {
       return { ok: false, message: 'Já está inscrito neste curso.' };
     }
+    if (
+      state.orders.some(
+        (o) =>
+          o.buyerId === currentUser.id &&
+          o.itemType === 'course' &&
+          o.itemId === courseId &&
+          o.status === 'pending_verification'
+      )
+    ) {
+      return {
+        ok: false,
+        message:
+          'Já existe um pedido de compra deste curso a aguardar aprovação do Administrador Principal.',
+      };
+    }
 
+    const isWallet = paymentMethod === 'Saldo da Carteira KLASSORA';
     const gross = course.priceKz;
+    if (isWallet) {
+      const walletBalance = getCreatorFinancials(currentUser.id).availableBalanceKz;
+      if (walletBalance < gross) {
+        return {
+          ok: false,
+          message: `Saldo insuficiente na carteira (${walletBalance.toLocaleString('pt-AO')} Kz). Faça um depósito na sua área "Depósito" para completar ${gross.toLocaleString('pt-AO')} Kz.`,
+        };
+      }
+    } else if (!proof?.proofUrl || proof.proofUrl.trim().length < 5) {
+      return {
+        ok: false,
+        message:
+          'É obrigatório anexar o comprovativo de transferência bancária para o Administrador Principal validar a compra.',
+      };
+    }
+
     const commission = Math.round(gross * 0.2);
     const net = gross - commission;
     const orderId = generateId('ORD');
-    const enrId = generateId('ENR');
+    const refPrefix = isWallet ? 'CART' : 'REF';
+
+    const orderDoc: Record<string, unknown> = {
+      id: orderId,
+      buyerId: currentUser.id,
+      buyerName: clampStr(currentUser.name, 120),
+      sellerId: course.instructorId,
+      sellerName: clampStr(course.instructorName, 120),
+      itemType: 'course',
+      itemId: course.id,
+      itemTitle: clampStr(course.title, 200),
+      grossAmountKz: gross,
+      platformCommissionKz: commission,
+      sellerNetKz: net,
+      paymentMethod: clampStr(paymentMethod || 'Transferência Bancária', 120),
+      paymentReference: clampStr(
+        paymentReference || `${refPrefix}-${Math.floor(10000 + Math.random() * 89999)}`,
+        80
+      ),
+      status: 'pending_verification',
+      createdAt: serverTimestamp(),
+    };
+    if (proof?.proofUrl) orderDoc.proofUrl = clampStr(proof.proofUrl, 500);
+    if (proof?.proofFileName) orderDoc.proofFileName = clampStr(proof.proofFileName, 200);
 
     try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'orders', orderId), {
-        id: orderId,
-        buyerId: currentUser.id,
-        buyerName: clampStr(currentUser.name, 120),
-        sellerId: course.instructorId,
-        sellerName: clampStr(course.instructorName, 120),
-        itemType: 'course',
-        itemId: course.id,
-        itemTitle: clampStr(course.title, 200),
-        grossAmountKz: gross,
-        platformCommissionKz: commission,
-        sellerNetKz: net,
-        paymentMethod: clampStr(paymentMethod || 'Registo Manual (Fase 1)', 120),
-        paymentReference: clampStr(
-          paymentReference || `REF-${Math.floor(10000 + Math.random() * 89999)}`,
-          80
-        ),
-        status: 'confirmed',
-        createdAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'enrollments', enrId), {
-        id: enrId,
-        studentId: currentUser.id,
-        instructorId: course.instructorId,
-        courseId: course.id,
-        completedLessonIds: [],
-        enrolledAt: serverTimestamp(),
-        lastAccessedAt: serverTimestamp(),
-      });
-      await batch.commit();
+      await setDoc(doc(db, 'orders', orderId), orderDoc);
       await writeAuditLog(
         currentUser,
-        'Compra de Curso Registada',
-        `${currentUser.name} comprou "${course.title}" (${gross} Kz · Comissão KLASSORA: ${commission} Kz).`
+        'Compra de Curso Submetida para Aprovação',
+        `${currentUser.name} submeteu compra de "${course.title}" (${gross} Kz · Método: ${paymentMethod || 'Transferência'}). Aguarda análise e aprovação do Administrador Principal.`
       );
       return {
         ok: true,
-        message: 'Inscrição confirmada! Todas as aulas em vídeo estão desbloqueadas.',
+        message:
+          'Pagamento e comprovativo enviados! As vídeo aulas serão desbloqueadas assim que o Administrador Principal aprovar o pedido.',
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `orders/${orderId}`);
+      return handleMutationError(err, OperationType.CREATE, `orders/${orderId}`, 'Erro ao registar pedido de compra.');
     }
   };
 
   const purchaseBook: PlatformContextValue['purchaseBook'] = async (
     bookId,
     paymentMethod,
-    paymentReference
+    paymentReference,
+    proof
   ) => {
     if (!currentUser) return { ok: false, message: 'Inicie sessão para comprar este livro.' };
+    if (currentUser.status !== 'active') {
+      return { ok: false, message: 'A sua conta encontra-se suspensa e não pode efetuar compras.' };
+    }
+    if (platformStatus.isNeutralized && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'A plataforma está temporariamente neutralizada pelo Administrador Principal.' };
+    }
+
     const book = state.books.find((b) => b.id === bookId);
     if (!book) return { ok: false, message: 'Livro não encontrado.' };
+    if (book.status !== 'published') {
+      return {
+        ok: false,
+        message: 'Este livro ainda aguarda aprovação do Administrador Principal para venda.',
+      };
+    }
 
+    if (
+      state.orders.some(
+        (o) =>
+          o.buyerId === currentUser.id &&
+          o.itemType === 'book' &&
+          o.itemId === bookId &&
+          o.status === 'pending_verification'
+      )
+    ) {
+      return {
+        ok: false,
+        message:
+          'Já existe um pedido de compra deste livro a aguardar aprovação do Administrador Principal.',
+      };
+    }
+
+    const isWallet = paymentMethod === 'Saldo da Carteira KLASSORA';
     const gross = book.priceKz;
+    if (isWallet) {
+      const walletBalance = getCreatorFinancials(currentUser.id).availableBalanceKz;
+      if (walletBalance < gross) {
+        return {
+          ok: false,
+          message: `Saldo insuficiente na carteira (${walletBalance.toLocaleString('pt-AO')} Kz). Faça um depósito na sua área "Depósito" para completar ${gross.toLocaleString('pt-AO')} Kz.`,
+        };
+      }
+    } else if (!proof?.proofUrl || proof.proofUrl.trim().length < 5) {
+      return {
+        ok: false,
+        message:
+          'É obrigatório anexar o comprovativo de transferência bancária para o Administrador Principal validar a compra.',
+      };
+    }
+
     const commission = Math.round(gross * 0.2);
     const net = gross - commission;
     const orderId = generateId('ORD');
+    const refPrefix = isWallet ? 'CART' : 'REF';
+
+    const orderDoc: Record<string, unknown> = {
+      id: orderId,
+      buyerId: currentUser.id,
+      buyerName: clampStr(currentUser.name, 120),
+      sellerId: book.sellerId,
+      sellerName: clampStr(book.sellerName, 120),
+      itemType: 'book',
+      itemId: book.id,
+      itemTitle: clampStr(book.title, 200),
+      grossAmountKz: gross,
+      platformCommissionKz: commission,
+      sellerNetKz: net,
+      paymentMethod: clampStr(paymentMethod || 'Transferência Bancária', 120),
+      paymentReference: clampStr(
+        paymentReference || `${refPrefix}-${Math.floor(10000 + Math.random() * 89999)}`,
+        80
+      ),
+      status: 'pending_verification',
+      createdAt: serverTimestamp(),
+    };
+    if (proof?.proofUrl) orderDoc.proofUrl = clampStr(proof.proofUrl, 500);
+    if (proof?.proofFileName) orderDoc.proofFileName = clampStr(proof.proofFileName, 200);
 
     try {
-      await setDoc(doc(db, 'orders', orderId), {
-        id: orderId,
-        buyerId: currentUser.id,
-        buyerName: clampStr(currentUser.name, 120),
-        sellerId: book.sellerId,
-        sellerName: clampStr(book.sellerName, 120),
-        itemType: 'book',
-        itemId: book.id,
-        itemTitle: clampStr(book.title, 200),
-        grossAmountKz: gross,
-        platformCommissionKz: commission,
-        sellerNetKz: net,
-        paymentMethod: clampStr(paymentMethod || 'Registo Manual (Fase 1)', 120),
-        paymentReference: clampStr(
-          paymentReference || `REF-${Math.floor(10000 + Math.random() * 89999)}`,
-          80
-        ),
-        status: 'confirmed',
-        createdAt: serverTimestamp(),
-      });
+      await setDoc(doc(db, 'orders', orderId), orderDoc);
       await writeAuditLog(
         currentUser,
-        'Compra de Livro Registada',
-        `${currentUser.name} adquiriu o livro "${book.title}" (${gross} Kz · Comissão 20%: ${commission} Kz).`
+        'Compra de Livro Submetida para Aprovação',
+        `${currentUser.name} submeteu compra do livro "${book.title}" (${gross} Kz · Método: ${paymentMethod || 'Transferência'}). Aguarda análise e aprovação do Administrador Principal.`
       );
-      return { ok: true, message: 'Compra de livro registada com sucesso!' };
+      return {
+        ok: true,
+        message:
+          'Pagamento e comprovativo enviados! O livro será disponibilizado após aprovação do Administrador Principal.',
+      };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}`);
+      return handleMutationError(err, OperationType.CREATE, `orders/${orderId}`, 'Erro ao registar compra do livro.');
     }
+  };
+
+  const approveOrder: PlatformContextValue['approveOrder'] = async (orderId) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode aprovar pagamentos e libertar produtos.' };
+    }
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return { ok: false, message: 'Pedido não encontrado.' };
+    if (order.status !== 'pending_verification') {
+      return { ok: false, message: 'Este pedido já foi analisado.' };
+    }
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'orders', orderId), {
+        status: 'confirmed',
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+      });
+
+      if (order.itemType === 'course') {
+        const alreadyEnrolled = state.enrollments.some(
+          (e) => e.studentId === order.buyerId && e.courseId === order.itemId
+        );
+        if (!alreadyEnrolled) {
+          const enrId = generateId('ENR');
+          batch.set(doc(db, 'enrollments', enrId), {
+            id: enrId,
+            studentId: order.buyerId,
+            instructorId: order.sellerId,
+            courseId: order.itemId,
+            completedLessonIds: [],
+            enrolledAt: serverTimestamp(),
+            lastAccessedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      await batch.commit();
+      await writeAuditLog(
+        currentUser,
+        'Compra Aprovada e Produto Libertado',
+        `Pedido ${order.id} (${order.itemTitle} — ${order.buyerName}) aprovado pelo Administrador Principal.`
+      );
+      try {
+        const msgId = generateId('MSG');
+        await setDoc(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: order.buyerId,
+          recipientName: clampStr(order.buyerName, 120),
+          recipientRole: 'student',
+          subject: clampStr(`Compra Aprovada · ${order.itemTitle}`, 160),
+          body: clampStr(
+            `Olá ${order.buyerName}, o Administrador Principal validou o pagamento e liberou o acesso a "${order.itemTitle}". Já pode aceder ao conteúdo completo na plataforma!`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Não bloqueia aprovação caso perfil público do destinatário não exista
+      }
+      return {
+        ok: true,
+        message: `Pagamento aprovado! "${order.itemTitle}" foi desbloqueado para ${order.buyerName}.`,
+      };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `orders/${orderId}`, 'Erro ao aprovar compra.');
+    }
+  };
+
+  const rejectOrder: PlatformContextValue['rejectOrder'] = async (orderId, reason) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode rejeitar pagamentos.' };
+    }
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return { ok: false, message: 'Pedido não encontrado.' };
+    if (order.status !== 'pending_verification') {
+      return { ok: false, message: 'Este pedido já foi analisado.' };
+    }
+    const cleanReason = clampStr(
+      reason || 'Comprovativo bancário ilegível ou pagamento não localizado.',
+      400
+    );
+    try {
+      await updateDoc(doc(db, 'orders', orderId), {
+        status: 'rejected',
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+        rejectionReason: cleanReason,
+      });
+
+      await writeAuditLog(
+        currentUser,
+        'Compra Rejeitada',
+        `Pedido ${order.id} (${order.itemTitle} — ${order.buyerName}) rejeitado. Motivo: ${cleanReason}`
+      );
+      try {
+        const msgId = generateId('MSG');
+        await setDoc(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: order.buyerId,
+          recipientName: clampStr(order.buyerName, 120),
+          recipientRole: 'student',
+          subject: clampStr(`Pagamento Rejeitado · ${order.itemTitle}`, 160),
+          body: clampStr(
+            `Olá ${order.buyerName}, o pagamento do produto "${order.itemTitle}" não foi aprovado. Motivo: ${cleanReason}`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Não bloqueia rejeição caso perfil público não exista
+      }
+      return { ok: true, message: 'Pagamento rejeitado e comprador notificado.' };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `orders/${orderId}`, 'Erro ao rejeitar compra.');
+    }
+  };
+
+  const hasPendingOrder: PlatformContextValue['hasPendingOrder'] = (
+    itemType,
+    itemId,
+    buyerId
+  ) => {
+    const uid = buyerId || currentUser?.id;
+    if (!uid) return false;
+    return state.orders.some(
+      (o) =>
+        o.buyerId === uid &&
+        o.itemType === itemType &&
+        o.itemId === itemId &&
+        o.status === 'pending_verification'
+    );
   };
 
   const toggleLessonComplete: PlatformContextValue['toggleLessonComplete'] = async (
@@ -1842,7 +2830,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         message: exists ? 'Lição marcada como pendente.' : 'Lição concluída!',
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `enrollments/${enrollment.id}`);
+      return handleMutationError(err, OperationType.UPDATE, `enrollments/${enrollment.id}`, 'Erro ao atualizar progresso da aula.');
     }
   };
 
@@ -1859,7 +2847,11 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const uid = buyerId || currentUser?.id;
     if (!uid) return false;
     return state.orders.some(
-      (o) => o.buyerId === uid && o.itemType === 'book' && o.itemId === bookId
+      (o) =>
+        o.buyerId === uid &&
+        o.itemType === 'book' &&
+        o.itemId === bookId &&
+        o.status === 'confirmed'
     );
   };
 
@@ -1870,6 +2862,34 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const grossSalesKz = userOrders.reduce((acc, o) => acc + o.grossAmountKz, 0);
     const platformCommissionKz = userOrders.reduce((acc, o) => acc + o.platformCommissionKz, 0);
     const netEarnedKz = userOrders.reduce((acc, o) => acc + o.sellerNetKz, 0);
+    const depositedKz = state.deposits
+      .filter((d) => d.userId === userId && d.status === 'confirmed')
+      .reduce((acc, d) => acc + d.amountKz, 0);
+    const walletSpentKz = state.orders
+      .filter(
+        (o) =>
+          o.buyerId === userId &&
+          (o.status === 'confirmed' || o.status === 'pending_verification') &&
+          o.paymentMethod === 'Saldo da Carteira KLASSORA'
+      )
+      .reduce((acc, o) => acc + o.grossAmountKz, 0);
+    const walletLockedYieldPrincipalKz = state.extraYields
+      .filter(
+        (y) =>
+          y.userId === userId &&
+          y.fundingMethod === 'Saldo da Carteira KLASSORA' &&
+          y.status !== 'rejected' &&
+          y.status !== 'cancelled'
+      )
+      .reduce((acc, y) => acc + y.principalKz, 0);
+    const lockedYieldKz = state.extraYields
+      .filter((y) => y.userId === userId && (y.status === 'active' || y.status === 'paused'))
+      .reduce((acc, y) => acc + y.principalKz, 0);
+    const maturedYields = state.extraYields.filter(
+      (y) => y.userId === userId && y.status === 'matured'
+    );
+    const maturedYieldReturnKz = maturedYields.reduce((acc, y) => acc + y.totalReturnKz, 0);
+    const maturedYieldBonusKz = maturedYields.reduce((acc, y) => acc + y.bonusKz, 0);
     const penaltiesKz = state.warnings
       .filter((w) => w.instructorId === userId && w.infractionLevel === 2)
       .reduce((acc, w) => acc + w.penaltyAmountKz, 0);
@@ -1881,12 +2901,24 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       .reduce((acc, w) => acc + w.grossAmountKz, 0);
     const availableBalanceKz = Math.max(
       0,
-      netEarnedKz - penaltiesKz - paidOutKz - withdrawnGrossKz
+      netEarnedKz +
+        depositedKz +
+        maturedYieldReturnKz -
+        penaltiesKz -
+        paidOutKz -
+        withdrawnGrossKz -
+        walletSpentKz -
+        walletLockedYieldPrincipalKz
     );
     return {
       grossSalesKz,
       platformCommissionKz,
       netEarnedKz,
+      depositedKz,
+      walletSpentKz,
+      lockedYieldKz,
+      maturedYieldReturnKz,
+      maturedYieldBonusKz,
       penaltiesKz,
       paidOutKz,
       withdrawnGrossKz,
@@ -1937,7 +2969,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           message: 'Penalização submetida para aprovação do Administrador Principal.',
         };
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+        return handleMutationError(err, OperationType.CREATE, `adminRequests/${reqId}`, 'Erro ao submeter pedido de penalização.');
       }
     }
 
@@ -1972,7 +3004,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             : 'Penalização financeira aplicada sobre o valor a receber do formador.',
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `warnings/${warnId}`);
+      return handleMutationError(err, OperationType.CREATE, `warnings/${warnId}`, 'Erro ao registar advertência.');
     }
   };
 
@@ -1994,7 +3026,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Confirmação digital registada no seu histórico.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `warnings/${warningId}`);
+      return handleMutationError(err, OperationType.UPDATE, `warnings/${warningId}`, 'Erro ao confirmar advertência.');
     }
   };
 
@@ -2049,7 +3081,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           message: 'Pedido de pagamento submetido para aprovação do Administrador Principal.',
         };
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+        return handleMutationError(err, OperationType.CREATE, `adminRequests/${reqId}`, 'Erro ao submeter pedido de pagamento.');
       }
     }
 
@@ -2074,7 +3106,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Pagamento registado e confirmado com sucesso.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `payouts/${payId}`);
+      return handleMutationError(err, OperationType.CREATE, `payouts/${payId}`, 'Erro ao confirmar pagamento.');
     }
   };
 
@@ -2119,6 +3151,11 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const adminFeeKz = Math.round(grossAmountKz * WITHDRAWAL_ADMIN_FEE_RATE);
     const netAmountKz = grossAmountKz - adminFeeKz;
     const remainingBalanceKz = balanceBeforeKz - grossAmountKz;
+    const safeMethod: WithdrawalRecord['method'] =
+      payload.method === 'Transferência Bancária IBAN'
+        ? 'Transferência Bancária IBAN'
+        : 'Multicaixa Express';
+    const safeUserName = clampStr(currentUser.name || 'Utilizador KLASSORA', 120);
     const withdrawalId = generateId('WDR');
     const reference = `LEV-${Date.now().toString().slice(-6)}`;
     const nowIso = new Date().toISOString();
@@ -2127,14 +3164,14 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await setDoc(doc(db, 'withdrawals', withdrawalId), {
         id: withdrawalId,
         userId: currentUser.id,
-        userName: clampStr(currentUser.name, 120),
+        userName: safeUserName.length >= 2 ? safeUserName : 'Utilizador KLASSORA',
         userRole: currentUser.role,
         grossAmountKz,
         adminFeeKz,
         netAmountKz,
         balanceBeforeKz,
         remainingBalanceKz,
-        method: payload.method,
+        method: safeMethod,
         destination,
         reference,
         status: 'confirmed',
@@ -2150,14 +3187,14 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const record: WithdrawalRecord = {
         id: withdrawalId,
         userId: currentUser.id,
-        userName: clampStr(currentUser.name, 120),
+        userName: safeUserName.length >= 2 ? safeUserName : 'Utilizador KLASSORA',
         userRole: currentUser.role,
         grossAmountKz,
         adminFeeKz,
         netAmountKz,
         balanceBeforeKz,
         remainingBalanceKz,
-        method: payload.method,
+        method: safeMethod,
         destination,
         reference,
         status: 'confirmed',
@@ -2170,7 +3207,803 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         withdrawal: record,
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `withdrawals/${withdrawalId}`);
+      return handleMutationError(err, OperationType.CREATE, `withdrawals/${withdrawalId}`, 'Erro ao processar levantamento.');
+    }
+  };
+
+  const createDeposit: PlatformContextValue['createDeposit'] = async (payload) => {
+    if (!currentUser) {
+      return { ok: false, message: 'Inicie sessão para efetuar um depósito.' };
+    }
+    if (currentUser.status !== 'active') {
+      return { ok: false, message: 'A sua conta encontra-se suspensa e não pode efetuar depósitos.' };
+    }
+    if (platformStatus.isNeutralized && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'A plataforma está temporariamente neutralizada pelo Administrador Principal.' };
+    }
+
+    const amountKz = Math.round(Number(payload.amountKz) || 0);
+    if (amountKz < 100 || amountKz > 100_000_000) {
+      return {
+        ok: false,
+        message: 'Introduza um valor de depósito entre 100 Kz e 100.000.000 Kz.',
+      };
+    }
+
+    const reference = clampStr(payload.reference, 80);
+    if (reference.length < 4) {
+      return {
+        ok: false,
+        message: 'Indique o número de referência bancária do depósito (mínimo 4 caracteres).',
+      };
+    }
+
+    const proofUrl = clampStr(payload.proofUrl, 500);
+    const proofFileName = clampStr(payload.proofFileName, 200);
+    if (proofUrl.length < 5 || !proofFileName) {
+      return {
+        ok: false,
+        message:
+          'É obrigatório anexar o comprovativo da transferência bancária / depósito para aprovação do Administrador Principal.',
+      };
+    }
+
+    const safeMethod: DepositRecord['method'] =
+      payload.method === 'Transferência Bancária IBAN'
+        ? 'Transferência Bancária IBAN'
+        : payload.method === 'Depósito Presencial / Comprovativo'
+        ? 'Depósito Presencial / Comprovativo'
+        : 'Multicaixa Express';
+    const safeUserName = clampStr(currentUser.name || 'Utilizador KLASSORA', 120);
+    const cleanNotes = clampStr(payload.notes, 300);
+    const balanceBeforeKz = Math.max(
+      0,
+      Math.round(getCreatorFinancials(currentUser.id).availableBalanceKz)
+    );
+    const balanceAfterKz = balanceBeforeKz + amountKz;
+    const depositId = generateId('DEP');
+    const nowIso = new Date().toISOString();
+
+    const docPayload: Record<string, unknown> = {
+      id: depositId,
+      userId: currentUser.id,
+      userName: safeUserName.length >= 2 ? safeUserName : 'Utilizador KLASSORA',
+      userRole: currentUser.role,
+      amountKz,
+      balanceBeforeKz,
+      balanceAfterKz,
+      method: safeMethod,
+      reference,
+      proofUrl,
+      proofFileName,
+      status: 'pending_approval',
+      createdAt: serverTimestamp(),
+    };
+    if (cleanNotes) docPayload.notes = cleanNotes;
+
+    try {
+      await setDoc(doc(db, 'deposits', depositId), docPayload);
+
+      await writeAuditLog(
+        currentUser,
+        'Depósito Submetido para Análise',
+        `${currentUser.name} submeteu depósito de ${amountKz.toLocaleString('pt-AO')} Kz via ${safeMethod} (Ref: ${reference}) com comprovativo "${proofFileName}" para análise do Administrador Principal.`
+      );
+
+      const record: DepositRecord = {
+        id: depositId,
+        userId: currentUser.id,
+        userName: safeUserName.length >= 2 ? safeUserName : 'Utilizador KLASSORA',
+        userRole: currentUser.role,
+        amountKz,
+        balanceBeforeKz,
+        balanceAfterKz,
+        method: safeMethod,
+        reference,
+        proofUrl,
+        proofFileName,
+        notes: cleanNotes || undefined,
+        status: 'pending_approval',
+        createdAt: nowIso,
+      };
+
+      return {
+        ok: true,
+        message: `Depósito de ${amountKz.toLocaleString('pt-AO')} Kz e comprovativo enviados ao Administrador Principal! O saldo será creditado assim que o comprovativo for aprovado.`,
+        deposit: record,
+      };
+    } catch (err) {
+      return handleMutationError(err, OperationType.CREATE, `deposits/${depositId}`, 'Erro ao enviar depósito.');
+    }
+  };
+
+  const approveDeposit: PlatformContextValue['approveDeposit'] = async (depositId) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode aprovar depósitos.' };
+    }
+    const deposit = state.deposits.find((d) => d.id === depositId);
+    if (!deposit) return { ok: false, message: 'Depósito não encontrado.' };
+    if (deposit.status !== 'pending_approval') {
+      return { ok: false, message: 'Este depósito já foi analisado.' };
+    }
+
+    const balanceBeforeKz = Math.max(
+      0,
+      Math.round(getCreatorFinancials(deposit.userId).availableBalanceKz)
+    );
+    const balanceAfterKz = balanceBeforeKz + deposit.amountKz;
+
+    try {
+      await updateDoc(doc(db, 'deposits', depositId), {
+        status: 'confirmed',
+        balanceBeforeKz,
+        balanceAfterKz,
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+      });
+
+      await writeAuditLog(
+        currentUser,
+        'Depósito Aprovado',
+        `Depósito ${deposit.id} de ${deposit.userName} (${deposit.amountKz.toLocaleString('pt-AO')} Kz) aprovado e creditado na carteira.`
+      );
+      try {
+        const msgId = generateId('MSG');
+        await setDoc(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: deposit.userId,
+          recipientName: clampStr(deposit.userName, 120),
+          recipientRole: deposit.userRole,
+          subject: clampStr(`Depósito Aprovado · ${deposit.amountKz.toLocaleString('pt-AO')} Kz`, 160),
+          body: clampStr(
+            `Olá ${deposit.userName}, o Administrador Principal aprovou o seu comprovativo e creditou ${deposit.amountKz.toLocaleString('pt-AO')} Kz na sua carteira digital KLASSORA.`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Não bloqueia aprovação caso perfil público não exista
+      }
+      return {
+        ok: true,
+        message: `Depósito de ${deposit.amountKz.toLocaleString('pt-AO')} Kz aprovado e creditado na carteira de ${deposit.userName}!`,
+      };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `deposits/${depositId}`, 'Erro ao aprovar depósito.');
+    }
+  };
+
+  const rejectDeposit: PlatformContextValue['rejectDeposit'] = async (depositId, reason) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode rejeitar depósitos.' };
+    }
+    const deposit = state.deposits.find((d) => d.id === depositId);
+    if (!deposit) return { ok: false, message: 'Depósito não encontrado.' };
+    if (deposit.status !== 'pending_approval') {
+      return { ok: false, message: 'Este depósito já foi analisado.' };
+    }
+
+    const cleanReason = clampStr(
+      reason || 'Comprovativo bancário inválido ou transferência não confirmada.',
+      400
+    );
+
+    try {
+      await updateDoc(doc(db, 'deposits', depositId), {
+        status: 'rejected',
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+        rejectionReason: cleanReason,
+      });
+
+      await writeAuditLog(
+        currentUser,
+        'Depósito Rejeitado',
+        `Depósito ${deposit.id} de ${deposit.userName} rejeitado. Motivo: ${cleanReason}`
+      );
+      try {
+        const msgId = generateId('MSG');
+        await setDoc(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: deposit.userId,
+          recipientName: clampStr(deposit.userName, 120),
+          recipientRole: deposit.userRole,
+          subject: clampStr(`Depósito Rejeitado · ${deposit.reference}`, 160),
+          body: clampStr(
+            `Olá ${deposit.userName}, o seu comprovativo de depósito (${deposit.amountKz.toLocaleString('pt-AO')} Kz) foi rejeitado. Motivo: ${cleanReason}`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Não bloqueia rejeição caso perfil público não exista
+      }
+      return { ok: true, message: 'Depósito rejeitado e utilizador notificado.' };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `deposits/${depositId}`, 'Erro ao rejeitar depósito.');
+    }
+  };
+
+  const createExtraYield: PlatformContextValue['createExtraYield'] = async (payload) => {
+    if (!currentUser) {
+      return { ok: false, message: 'Inicie sessão para aplicar em Rendimentos Extras.' };
+    }
+    if (currentUser.status !== 'active') {
+      return { ok: false, message: 'A sua conta encontra-se suspensa e não pode ativar Rendimentos Extras.' };
+    }
+    if (platformStatus.isNeutralized && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'A plataforma está temporariamente neutralizada pelo Administrador Principal.' };
+    }
+    if (platformStatus.extraYieldsEnabled === false && currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message:
+          platformStatus.extraYieldsPausedReason ||
+          'Os pedidos de Rendimento Extra estão temporariamente pausados pelo Administrador Principal.',
+      };
+    }
+
+    const plan = EXTRA_YIELD_PLANS.find((p) => p.id === payload.planId);
+    if (!plan) {
+      return { ok: false, message: 'Selecione um plano de rendimento válido.' };
+    }
+
+    const walletBalance = Math.max(
+      0,
+      Math.round(getCreatorFinancials(currentUser.id).availableBalanceKz)
+    );
+    if (walletBalance < EXTRA_YIELD_MIN_BALANCE_KZ) {
+      return {
+        ok: false,
+        message: `Só tem oportunidade de ativar Rendimentos Extras quem tiver saldo disponível mínimo de ${EXTRA_YIELD_MIN_BALANCE_KZ.toLocaleString('pt-AO')} Kz na carteira (saldo atual: ${walletBalance.toLocaleString('pt-AO')} Kz).`,
+      };
+    }
+
+    const principalKz = Math.round(Number(payload.principalKz) || 0);
+    if (principalKz < EXTRA_YIELD_MIN_BALANCE_KZ || principalKz > 100_000_000) {
+      return {
+        ok: false,
+        message: `O valor mínimo para ativar Rendimentos Extras é ${EXTRA_YIELD_MIN_BALANCE_KZ.toLocaleString('pt-AO')} Kz (até 100.000.000 Kz).`,
+      };
+    }
+
+    const safeMethod: ExtraYieldRecord['fundingMethod'] =
+      payload.fundingMethod === 'Saldo da Carteira KLASSORA'
+        ? 'Saldo da Carteira KLASSORA'
+        : payload.fundingMethod === 'Transferência Bancária IBAN'
+        ? 'Transferência Bancária IBAN'
+        : 'Multicaixa Express';
+
+    if (safeMethod === 'Saldo da Carteira KLASSORA') {
+      if (walletBalance < principalKz) {
+        return {
+          ok: false,
+          message: `Saldo insuficiente na carteira (${walletBalance.toLocaleString('pt-AO')} Kz). Escolha um valor até ${walletBalance.toLocaleString('pt-AO')} Kz ou pague via transferência com comprovativo.`,
+        };
+      }
+    } else if (!payload.proofUrl || payload.proofUrl.trim().length < 5 || !payload.proofFileName) {
+      return {
+        ok: false,
+        message:
+          'É obrigatório anexar o comprovativo de transferência bancária para enviar o pedido de Rendimento Extra ao Administrador Principal.',
+      };
+    }
+
+    const rawRef = clampStr(
+      payload.reference || `RND-${Math.floor(100000 + Math.random() * 899999)}`,
+      80
+    );
+    if (rawRef.length < 4) {
+      return {
+        ok: false,
+        message: 'Indique uma referência de pagamento válida (mínimo 4 caracteres).',
+      };
+    }
+
+    const bonusKz = Math.round(principalKz * plan.bonusRate);
+    const totalReturnKz = principalKz + bonusKz;
+    const yieldId = generateId('YLD');
+    const safeUserName = clampStr(currentUser.name || 'Utilizador KLASSORA', 120);
+    const cleanNotes = clampStr(payload.notes, 300);
+    const nowMs = Date.now();
+    const maturityDate = new Date(nowMs + plan.termDays * 86_400_000);
+    const nowIso = new Date(nowMs).toISOString();
+
+    const docPayload: Record<string, unknown> = {
+      id: yieldId,
+      userId: currentUser.id,
+      userName: safeUserName.length >= 2 ? safeUserName : 'Utilizador KLASSORA',
+      userRole: currentUser.role,
+      planId: plan.id,
+      planName: plan.name,
+      termDays: plan.termDays,
+      principalKz,
+      bonusKz,
+      totalReturnKz,
+      fundingMethod: safeMethod,
+      reference: rawRef,
+      status: 'pending_approval',
+      maturityAt: Timestamp.fromDate(maturityDate),
+      createdAt: serverTimestamp(),
+    };
+    if (payload.proofUrl) docPayload.proofUrl = clampStr(payload.proofUrl, 500);
+    if (payload.proofFileName) docPayload.proofFileName = clampStr(payload.proofFileName, 200);
+    if (cleanNotes) docPayload.notes = cleanNotes;
+
+    try {
+      await setDoc(doc(db, 'extraYields', yieldId), docPayload);
+
+      try {
+        await writeAuditLog(
+          currentUser,
+          'Pedido de Rendimento Extra Submetido',
+          `${currentUser.name} submeteu pedido de ${principalKz.toLocaleString('pt-AO')} Kz no ${plan.name} (${plan.termDays} dias) via ${safeMethod}. Retorno previsto após aprovação: ${totalReturnKz.toLocaleString('pt-AO')} Kz (+${bonusKz.toLocaleString('pt-AO')} Kz).`
+        );
+      } catch {
+        // Registo de auditoria não deve bloquear a criação gravada
+      }
+
+      const record: ExtraYieldRecord = {
+        id: yieldId,
+        userId: currentUser.id,
+        userName: safeUserName.length >= 2 ? safeUserName : 'Utilizador KLASSORA',
+        userRole: currentUser.role,
+        planId: plan.id,
+        planName: plan.name,
+        termDays: plan.termDays,
+        principalKz,
+        bonusKz,
+        totalReturnKz,
+        fundingMethod: safeMethod,
+        reference: rawRef,
+        proofUrl: payload.proofUrl,
+        proofFileName: payload.proofFileName,
+        notes: cleanNotes || undefined,
+        status: 'pending_approval',
+        maturityAt: maturityDate.toISOString(),
+        createdAt: nowIso,
+      };
+
+      return {
+        ok: true,
+        message: `Pedido de Rendimento Extra (${principalKz.toLocaleString('pt-AO')} Kz · ${plan.name}) enviado ao Administrador Principal! O prazo de ${plan.termDays} dias começa após aprovação.`,
+        extraYield: record,
+      };
+    } catch (err) {
+      return handleMutationError(err, OperationType.CREATE, `extraYields/${yieldId}`, 'Erro ao submeter pedido de Rendimento Extra.');
+    }
+  };
+
+  const approveExtraYield: PlatformContextValue['approveExtraYield'] = async (yieldId) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode aprovar Rendimentos Extras.' };
+    }
+    const target = state.extraYields.find((y) => y.id === yieldId);
+    if (!target) return { ok: false, message: 'Pedido de Rendimento Extra não encontrado.' };
+    if (target.status !== 'pending_approval') {
+      return { ok: false, message: 'Este pedido já não está pendente de aprovação.' };
+    }
+
+    const newMaturityDate = new Date(Date.now() + target.termDays * 86_400_000);
+    try {
+      await updateDoc(doc(db, 'extraYields', yieldId), {
+        status: 'active',
+        approvedAt: serverTimestamp(),
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+        maturityAt: Timestamp.fromDate(newMaturityDate),
+      });
+
+      await writeAuditLog(
+        currentUser,
+        'Rendimento Extra Aprovado e Ativado',
+        `Rendimento ${target.id} de ${target.userName} (${target.principalKz.toLocaleString('pt-AO')} Kz -> ${target.totalReturnKz.toLocaleString('pt-AO')} Kz) aprovado.`
+      );
+      try {
+        const msgId = generateId('MSG');
+        await setDoc(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: target.userId,
+          recipientName: clampStr(target.userName, 120),
+          recipientRole: target.userRole,
+          subject: clampStr(`Rendimento Extra Aprovado · ${target.planName}`, 160),
+          body: clampStr(
+            `Olá ${target.userName}, o seu pedido de Rendimento Extra (${target.principalKz.toLocaleString('pt-AO')} Kz · ${target.planName}) foi aprovado pelo Administrador Principal! Em ${target.termDays} dias receberá ${target.totalReturnKz.toLocaleString('pt-AO')} Kz (+${target.bonusKz.toLocaleString('pt-AO')} Kz).`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Não bloqueia aprovação caso perfil público não exista
+      }
+      return {
+        ok: true,
+        message: `Rendimento Extra aprovado e ativado para ${target.userName}!`,
+      };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `extraYields/${yieldId}`, 'Erro ao aprovar Rendimento Extra.');
+    }
+  };
+
+  const rejectExtraYield: PlatformContextValue['rejectExtraYield'] = async (yieldId, reason) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode rejeitar Rendimentos Extras.' };
+    }
+    const target = state.extraYields.find((y) => y.id === yieldId);
+    if (!target) return { ok: false, message: 'Registo de Rendimento Extra não encontrado.' };
+    if (target.status !== 'pending_approval') {
+      return { ok: false, message: 'Apenas pedidos pendentes podem ser rejeitados.' };
+    }
+
+    const cleanReason = clampStr(
+      reason || 'Pedido não autorizado pela administração principal.',
+      400
+    );
+
+    try {
+      await updateDoc(doc(db, 'extraYields', yieldId), {
+        status: 'rejected',
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+        rejectionReason: cleanReason,
+      });
+
+      await writeAuditLog(
+        currentUser,
+        'Rendimento Extra Rejeitado',
+        `Pedido ${target.id} de ${target.userName} rejeitado. Motivo: ${cleanReason}`
+      );
+      try {
+        const msgId = generateId('MSG');
+        await setDoc(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: target.userId,
+          recipientName: clampStr(target.userName, 120),
+          recipientRole: target.userRole,
+          subject: clampStr(`Rendimento Extra Rejeitado · ${target.planName}`, 160),
+          body: clampStr(
+            `Olá ${target.userName}, o seu pedido de Rendimento Extra (${target.principalKz.toLocaleString('pt-AO')} Kz) foi rejeitado. Motivo: ${cleanReason}`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Não bloqueia rejeição caso perfil público não exista
+      }
+      return { ok: true, message: 'Pedido rejeitado e utilizador notificado.' };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `extraYields/${yieldId}`, 'Erro ao rejeitar Rendimento Extra.');
+    }
+  };
+
+  const adminManageExtraYield: PlatformContextValue['adminManageExtraYield'] = async (
+    yieldId,
+    action,
+    notes
+  ) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal tem controlo total de Rendimentos Extras.' };
+    }
+    const target = state.extraYields.find((y) => y.id === yieldId);
+    if (!target) return { ok: false, message: 'Registo de Rendimento Extra não encontrado.' };
+
+    const cleanNotes = clampStr(notes, 400);
+    const updateData: Record<string, unknown> = {
+      reviewedByName: clampStr(currentUser.name, 120),
+      reviewedAt: serverTimestamp(),
+    };
+    if (cleanNotes) updateData.adminNotes = cleanNotes;
+
+    let actionLabel = '';
+    if (action === 'pause') {
+      updateData.status = 'paused';
+      actionLabel = 'Rendimento Extra Pausado pelo Admin Principal';
+    } else if (action === 'resume') {
+      updateData.status = 'active';
+      actionLabel = 'Rendimento Extra Reativado pelo Admin Principal';
+    } else if (action === 'settle') {
+      updateData.status = 'matured';
+      updateData.creditedAt = serverTimestamp();
+      actionLabel = 'Rendimento Extra Creditado Manualmente pelo Admin Principal';
+    } else {
+      updateData.status = 'cancelled';
+      actionLabel = 'Rendimento Extra Cancelado pelo Admin Principal';
+    }
+
+    try {
+      await updateDoc(doc(db, 'extraYields', yieldId), updateData);
+      await writeAuditLog(
+        currentUser,
+        actionLabel,
+        `${target.id} (${target.userName} · ${target.principalKz.toLocaleString('pt-AO')} Kz -> ${target.totalReturnKz.toLocaleString('pt-AO')} Kz). ${cleanNotes}`
+      );
+      const msgs: Record<typeof action, string> = {
+        pause: 'Rendimento Extra pausado.',
+        resume: 'Rendimento Extra reativado!',
+        settle: `${target.totalReturnKz.toLocaleString('pt-AO')} Kz creditado na carteira de ${target.userName}!`,
+        cancel: 'Rendimento Extra cancelado e capital libertado.',
+      };
+      return { ok: true, message: msgs[action] };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `extraYields/${yieldId}`, 'Erro ao atualizar Rendimento Extra.');
+    }
+  };
+
+  const settleExtraYield: PlatformContextValue['settleExtraYield'] = async (yieldId) => {
+    if (!currentUser) {
+      return { ok: false, message: 'Inicie sessão para creditar este rendimento.' };
+    }
+    const target = state.extraYields.find((y) => y.id === yieldId);
+    if (!target) {
+      return { ok: false, message: 'Registo de Rendimento Extra não encontrado.' };
+    }
+    if (target.status === 'matured') {
+      return { ok: true, message: 'Este rendimento já foi creditado na carteira digital.' };
+    }
+    if (target.status !== 'active' && currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message: 'Apenas rendimentos ativos e aprovados pelo Administrador Principal podem ser creditados.',
+      };
+    }
+
+    const isMain = currentUser.role === 'main_admin';
+    const isDue = new Date(target.maturityAt).getTime() <= Date.now();
+    if (!isMain && (target.userId !== currentUser.id || !isDue)) {
+      return {
+        ok: false,
+        message:
+          'O prazo combinado ainda está em curso. O valor com acréscimo será creditado automaticamente na data de vencimento.',
+      };
+    }
+
+    try {
+      await updateDoc(doc(db, 'extraYields', yieldId), {
+        status: 'matured',
+        creditedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Rendimento Extra Creditado na Carteira',
+        `Rendimento ${target.id} (${target.userName}) creditado na carteira digital: ${target.totalReturnKz.toLocaleString('pt-AO')} Kz (${target.principalKz.toLocaleString('pt-AO')} Kz cativo + ${target.bonusKz.toLocaleString('pt-AO')} Kz de acréscimo).`
+      );
+      return {
+        ok: true,
+        message: `${target.totalReturnKz.toLocaleString('pt-AO')} Kz (+${target.bonusKz.toLocaleString('pt-AO')} Kz de acréscimo) creditado automaticamente na carteira digital!`,
+      };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `extraYields/${yieldId}`, 'Erro ao creditar Rendimento Extra.');
+    }
+  };
+
+  const setExtraYieldsEnabled: PlatformContextValue['setExtraYieldsEnabled'] = async (
+    enabled,
+    reason
+  ) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message: 'Apenas o Administrador Principal pode controlar os Rendimentos Extras da plataforma.',
+      };
+    }
+    const cleanReason = clampStr(
+      reason || (enabled ? '' : 'Novas ativações temporariamente suspensas pelo Administrador Principal.'),
+      400
+    );
+    try {
+      await setDoc(
+        doc(db, 'platformSettings', 'global'),
+        {
+          id: 'global',
+          isNeutralized: platformStatus.isNeutralized,
+          extraYieldsEnabled: enabled,
+          extraYieldsPausedReason: enabled ? '' : cleanReason,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      await writeAuditLog(
+        currentUser,
+        enabled ? 'Rendimentos Extras Ativados' : 'Rendimentos Extras Pausados',
+        enabled
+          ? 'Administrador Principal ativou os pedidos de Rendimentos Extras na plataforma.'
+          : `Administrador Principal pausou novos pedidos de Rendimentos Extras. Motivo: ${cleanReason}`
+      );
+      return {
+        ok: true,
+        message: enabled
+          ? 'Rendimentos Extras ativos para todos os utilizadores elegíveis (saldo ≥ 2.000 Kz).'
+          : 'Novos pedidos de Rendimentos Extras pausados globalmente.',
+      };
+    } catch (err) {
+      return handleMutationError(err, OperationType.WRITE, 'platformSettings/global', 'Erro ao atualizar configuração global.');
+    }
+  };
+
+  const submitTransferProof: PlatformContextValue['submitTransferProof'] = async (payload) => {
+    if (!currentUser || currentUser.status !== 'active') {
+      return { ok: false, message: 'Inicie sessão com uma conta ativa.' };
+    }
+    const amountKz = Math.round(Number(payload.amountKz) || 0);
+    if (amountKz < 100 || amountKz > 100_000_000) {
+      return { ok: false, message: 'Introduza um valor entre 100 Kz e 100.000.000 Kz.' };
+    }
+    const reference = clampStr(payload.reference, 80);
+    if (reference.length < 4) {
+      return { ok: false, message: 'Indique a referência bancária da transferência (mínimo 4 caracteres).' };
+    }
+    const proofUrl = clampStr(payload.proofUrl, 500);
+    const proofFileName = clampStr(payload.proofFileName, 200);
+    if (proofUrl.length < 5 || !proofFileName) {
+      return { ok: false, message: 'Anexe o comprovativo bancário da transferência.' };
+    }
+
+    const proofId = generateId('PRF');
+    const cleanNotes = clampStr(payload.notes, 300);
+    const safeUserName = clampStr(currentUser.name || 'Utilizador KLASSORA', 120);
+    const docPayload: Record<string, unknown> = {
+      id: proofId,
+      userId: currentUser.id,
+      userName: safeUserName.length >= 2 ? safeUserName : 'Utilizador KLASSORA',
+      userRole: currentUser.role,
+      category: payload.category,
+      amountKz,
+      method: payload.method,
+      reference,
+      proofUrl,
+      proofFileName,
+      status: 'pending_approval',
+      createdAt: serverTimestamp(),
+    };
+    if (cleanNotes) docPayload.notes = cleanNotes;
+
+    try {
+      await setDoc(doc(db, 'transferProofs', proofId), docPayload);
+      await writeAuditLog(
+        currentUser,
+        'Comprovativo Bancário Submetido',
+        `${currentUser.name} (${getRoleLabel(currentUser.role)}) submeteu comprovativo de ${amountKz.toLocaleString('pt-AO')} Kz (${payload.category} · Ref: ${reference}) para o Administrador Principal.`
+      );
+      const record: BankTransferProof = {
+        id: proofId,
+        userId: currentUser.id,
+        userName: safeUserName.length >= 2 ? safeUserName : 'Utilizador KLASSORA',
+        userRole: currentUser.role,
+        category: payload.category,
+        amountKz,
+        method: payload.method,
+        reference,
+        proofUrl,
+        proofFileName,
+        notes: cleanNotes || undefined,
+        status: 'pending_approval',
+        createdAt: new Date().toISOString(),
+      };
+      return {
+        ok: true,
+        message: 'Comprovativo enviado diretamente para o painel do Administrador Principal!',
+        transferProof: record,
+      };
+    } catch (err) {
+      return handleMutationError(err, OperationType.CREATE, `transferProofs/${proofId}`, 'Erro ao enviar comprovativo bancário.');
+    }
+  };
+
+  const approveTransferProof: PlatformContextValue['approveTransferProof'] = async (proofId) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode aprovar comprovativos.' };
+    }
+    const proof = state.transferProofs.find((p) => p.id === proofId);
+    if (!proof) return { ok: false, message: 'Comprovativo não encontrado.' };
+    if (proof.status !== 'pending_approval') {
+      return { ok: false, message: 'Este comprovativo já foi analisado.' };
+    }
+    try {
+      await updateDoc(doc(db, 'transferProofs', proofId), {
+        status: 'approved',
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Comprovativo Bancário Aprovado',
+        `Comprovativo ${proof.id} de ${proof.userName} (${proof.amountKz.toLocaleString('pt-AO')} Kz) aprovado.`
+      );
+      try {
+        const msgId = generateId('MSG');
+        await setDoc(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: proof.userId,
+          recipientName: clampStr(proof.userName, 120),
+          recipientRole: proof.userRole,
+          subject: clampStr(`Comprovativo Aprovado · ${proof.reference}`, 160),
+          body: clampStr(
+            `Olá ${proof.userName}, o Administrador Principal analisou e aprovou o seu comprovativo bancário (${proof.amountKz.toLocaleString('pt-AO')} Kz · Ref: ${proof.reference}).`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Não bloqueia aprovação caso perfil público não exista
+      }
+      return { ok: true, message: 'Comprovativo bancário aprovado!' };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `transferProofs/${proofId}`, 'Erro ao aprovar comprovativo.');
+    }
+  };
+
+  const rejectTransferProof: PlatformContextValue['rejectTransferProof'] = async (
+    proofId,
+    reason
+  ) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode rejeitar comprovativos.' };
+    }
+    const proof = state.transferProofs.find((p) => p.id === proofId);
+    if (!proof) return { ok: false, message: 'Comprovativo não encontrado.' };
+    if (proof.status !== 'pending_approval') {
+      return { ok: false, message: 'Este comprovativo já foi analisado.' };
+    }
+    const cleanReason = clampStr(
+      reason || 'Comprovativo inválido ou não localizado no extrato bancário.',
+      400
+    );
+    try {
+      await updateDoc(doc(db, 'transferProofs', proofId), {
+        status: 'rejected',
+        reviewedByName: clampStr(currentUser.name, 120),
+        reviewedAt: serverTimestamp(),
+        rejectionReason: cleanReason,
+      });
+      await writeAuditLog(
+        currentUser,
+        'Comprovativo Bancário Rejeitado',
+        `Comprovativo ${proof.id} de ${proof.userName} rejeitado. Motivo: ${cleanReason}`
+      );
+      try {
+        const msgId = generateId('MSG');
+        await setDoc(doc(db, 'messages', msgId), {
+          id: msgId,
+          senderId: currentUser.id,
+          senderName: clampStr(currentUser.name, 120),
+          senderRole: currentUser.role,
+          recipientId: proof.userId,
+          recipientName: clampStr(proof.userName, 120),
+          recipientRole: proof.userRole,
+          subject: clampStr(`Comprovativo Rejeitado · ${proof.reference}`, 160),
+          body: clampStr(
+            `Olá ${proof.userName}, o comprovativo bancário (${proof.amountKz.toLocaleString('pt-AO')} Kz · Ref: ${proof.reference}) foi rejeitado. Motivo: ${cleanReason}`,
+            2000
+          ),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Não bloqueia rejeição caso perfil público não exista
+      }
+      return { ok: true, message: 'Comprovativo rejeitado e utilizador notificado.' };
+    } catch (err) {
+      return handleMutationError(err, OperationType.UPDATE, `transferProofs/${proofId}`, 'Erro ao rejeitar comprovativo.');
     }
   };
 
@@ -2218,12 +4051,11 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         );
         return { ok: true, message: 'Pedido enviado para aprovação do Administrador Principal.' };
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `adminRequests/${reqId}`);
+        return handleMutationError(err, OperationType.CREATE, `adminRequests/${reqId}`, 'Erro ao submeter pedido de alteração.');
       }
     }
 
     try {
-      const batch = writeBatch(db);
       const userUpdate: Record<string, unknown> = {
         status,
         updatedAt: serverTimestamp(),
@@ -2233,9 +4065,12 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       } else {
         userUpdate.suspensionReason = '';
       }
-      batch.update(doc(db, 'users', userId), userUpdate);
-      batch.update(doc(db, 'publicProfiles', userId), { status });
-      await batch.commit();
+      await updateDoc(doc(db, 'users', userId), userUpdate);
+      try {
+        await updateDoc(doc(db, 'publicProfiles', userId), { status });
+      } catch {
+        // Perfil público pode não existir em contas antigas
+      }
       await writeAuditLog(
         currentUser,
         status === 'suspended' ? 'Conta Suspensa' : 'Conta Reativada',
@@ -2246,7 +4081,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         message: status === 'suspended' ? 'Conta suspensa.' : 'Conta reativada com sucesso.',
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+      return handleMutationError(err, OperationType.UPDATE, `users/${userId}`, 'Erro ao atualizar estado da conta.');
     }
   };
 
@@ -2260,15 +4095,17 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return { ok: false, message: 'Não pode alterar o seu próprio perfil de Administrador Principal.' };
     }
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'users', userId), {
+      await updateDoc(doc(db, 'users', userId), {
         role,
         updatedAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'publicProfiles', userId), {
-        role,
-      });
-      await batch.commit();
+      try {
+        await updateDoc(doc(db, 'publicProfiles', userId), {
+          role,
+        });
+      } catch {
+        // Perfil público pode não existir em contas antigas
+      }
       await writeAuditLog(
         currentUser,
         'Perfil de Acesso Alterado',
@@ -2276,7 +4113,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: `Perfil atualizado para ${getRoleLabel(role)}.` };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+      return handleMutationError(err, OperationType.UPDATE, `users/${userId}`, 'Erro ao atualizar perfil do utilizador.');
     }
   };
 
@@ -2369,7 +4206,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         message: `Certificado ${verificationCode} criado e enviado para ${studentName}.`,
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `certificates/${certId}`);
+      return handleMutationError(err, OperationType.CREATE, `certificates/${certId}`, 'Erro ao emitir certificado.');
     }
   };
 
@@ -2388,7 +4225,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Certificado removido com sucesso.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `certificates/${certificateId}`);
+      return handleMutationError(err, OperationType.DELETE, `certificates/${certificateId}`, 'Erro ao remover certificado.');
     }
   };
 
@@ -2423,7 +4260,6 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             suspensionReason: nextStatus === 'suspended' ? clampStr(req.justification, 400) : '',
             updatedAt: serverTimestamp(),
           });
-          batch.update(doc(db, 'publicProfiles', req.targetId), { status: nextStatus });
         } else if (req.type === 'delete_course') {
           batch.delete(doc(db, 'courses', req.targetId));
         } else if (req.type === 'delete_book') {
@@ -2468,6 +4304,14 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
 
       await batch.commit();
+      if (decision === 'approved' && (req.type === 'suspend_user' || req.type === 'reactivate_user')) {
+        const nextStatus = req.type === 'suspend_user' ? 'suspended' : 'active';
+        try {
+          await updateDoc(doc(db, 'publicProfiles', req.targetId), { status: nextStatus });
+        } catch {
+          // Perfil público pode não existir em contas antigas
+        }
+      }
       await writeAuditLog(
         currentUser,
         decision === 'approved'
@@ -2485,7 +4329,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             : 'Pedido rejeitado e registado no histórico.',
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `adminRequests/${requestId}`);
+      return handleMutationError(err, OperationType.UPDATE, `adminRequests/${requestId}`, 'Erro ao resolver pedido administrativo.');
     }
   };
 
@@ -2535,27 +4379,6 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           suspensionReason: '',
           updatedAt: serverTimestamp(),
         });
-        batch.update(doc(db, 'publicProfiles', attempt.userId), {
-          status: 'active',
-        });
-
-        const msgId = generateId('MSG');
-        batch.set(doc(db, 'messages', msgId), {
-          id: msgId,
-          senderId: currentUser.id,
-          senderName: clampStr(currentUser.name, 120),
-          senderRole: currentUser.role,
-          recipientId: attempt.userId,
-          recipientName: clampStr(attempt.userName, 120),
-          recipientRole: attempt.userRole,
-          subject: clampStr('Conta Liberada · Titularidade Comprovada', 160),
-          body: clampStr(
-            `Olá ${attempt.userName}, após comprovação de titularidade (${cleanNotes}), o Administrador Principal liberou a funcionalidade normal da sua conta na KLASSORA.`,
-            2000
-          ),
-          read: false,
-          createdAt: serverTimestamp(),
-        });
       }
 
       const logId = generateId('LOG');
@@ -2576,6 +4399,34 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
 
       await batch.commit();
+
+      if (decision === 'verified_released') {
+        try {
+          await updateDoc(doc(db, 'publicProfiles', attempt.userId), {
+            status: 'active',
+          });
+          const msgId = generateId('MSG');
+          await setDoc(doc(db, 'messages', msgId), {
+            id: msgId,
+            senderId: currentUser.id,
+            senderName: clampStr(currentUser.name, 120),
+            senderRole: currentUser.role,
+            recipientId: attempt.userId,
+            recipientName: clampStr(attempt.userName, 120),
+            recipientRole: attempt.userRole,
+            subject: clampStr('Conta Liberada · Titularidade Comprovada', 160),
+            body: clampStr(
+              `Olá ${attempt.userName}, após comprovação de titularidade (${cleanNotes}), o Administrador Principal liberou a funcionalidade normal da sua conta na KLASSORA.`,
+              2000
+            ),
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Não bloqueia liberação da conta caso perfil público não exista
+        }
+      }
+
       return {
         ok: true,
         message:
@@ -2584,7 +4435,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             : `Tentativa de golpe confirmada para ${attempt.userName}. A conta permanece suspensa.`,
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `fraudAttempts/${attemptId}`);
+      return handleMutationError(err, OperationType.UPDATE, `fraudAttempts/${attemptId}`, 'Erro ao resolver alerta de fraude.');
     }
   };
 
@@ -2606,24 +4457,32 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const batch = writeBatch(db);
       if (neutralized) {
-        batch.set(doc(db, 'platformSettings', 'global'), {
-          id: 'global',
-          isNeutralized: true,
-          neutralizedReason: cleanReason,
-          neutralizedById: currentUser.id,
-          neutralizedByName: clampStr(currentUser.name, 120),
-          neutralizedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        batch.set(
+          doc(db, 'platformSettings', 'global'),
+          {
+            id: 'global',
+            isNeutralized: true,
+            neutralizedReason: cleanReason,
+            neutralizedById: currentUser.id,
+            neutralizedByName: clampStr(currentUser.name, 120),
+            neutralizedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
       } else {
-        batch.set(doc(db, 'platformSettings', 'global'), {
-          id: 'global',
-          isNeutralized: false,
-          neutralizedReason: '',
-          reactivatedByName: clampStr(currentUser.name, 120),
-          reactivatedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        batch.set(
+          doc(db, 'platformSettings', 'global'),
+          {
+            id: 'global',
+            isNeutralized: false,
+            neutralizedReason: '',
+            reactivatedByName: clampStr(currentUser.name, 120),
+            reactivatedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
       }
 
       const logId = generateId('LOG');
@@ -2650,7 +4509,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           : 'Plataforma ligada de volta! O acesso normal foi restabelecido para todos os utilizadores.',
       };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'platformSettings/global');
+      return handleMutationError(err, OperationType.WRITE, 'platformSettings/global', 'Erro ao atualizar estado global da plataforma.');
     }
   };
 
@@ -2677,7 +4536,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       return { ok: true, message: `Mensagem enviada para ${recipient.name}.` };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `messages/${msgId}`);
+      return handleMutationError(err, OperationType.CREATE, `messages/${msgId}`, 'Erro ao enviar mensagem.');
     }
   };
 
@@ -2688,7 +4547,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       await updateDoc(doc(db, 'messages', messageId), { read: true });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `messages/${messageId}`);
+      handleMutationError(err, OperationType.UPDATE, `messages/${messageId}`, 'Erro ao marcar mensagem como lida.');
     }
   };
 
@@ -2720,7 +4579,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Reclamação registada. A administração irá analisar em breve.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `complaints/${cmpId}`);
+      return handleMutationError(err, OperationType.CREATE, `complaints/${cmpId}`, 'Erro ao enviar reclamação.');
     }
   };
 
@@ -2750,7 +4609,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       return { ok: true, message: 'Estado da ocorrência atualizado.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `complaints/${complaintId}`);
+      return handleMutationError(err, OperationType.UPDATE, `complaints/${complaintId}`, 'Erro ao atualizar ocorrência.');
     }
   };
 
@@ -2766,6 +4625,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         suspendedNotice,
         isMainAdminBootstrapped,
         signInWithGoogle,
+        registerWithPhone,
+        loginWithPhone,
         completeRegistration,
         logout,
         updateProfile,
@@ -2779,6 +4640,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         deleteCourse,
         addModuleToCourse,
         addLessonToModule,
+        updateLessonInModule,
         deleteLessonFromModule,
         createBook,
         updateBook,
@@ -2786,6 +4648,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         deleteBook,
         purchaseCourse,
         purchaseBook,
+        approveOrder,
+        rejectOrder,
+        hasPendingOrder,
         toggleLessonComplete,
         getEnrollment,
         isEnrolled,
@@ -2795,6 +4660,18 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         acknowledgeWarning,
         recordPayout,
         requestWithdrawal,
+        createDeposit,
+        approveDeposit,
+        rejectDeposit,
+        createExtraYield,
+        approveExtraYield,
+        rejectExtraYield,
+        adminManageExtraYield,
+        settleExtraYield,
+        setExtraYieldsEnabled,
+        submitTransferProof,
+        approveTransferProof,
+        rejectTransferProof,
         setUserAccountStatus,
         setUserRole,
         issueAdminCertificate,

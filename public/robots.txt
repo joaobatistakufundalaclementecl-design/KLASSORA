@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://ais-pre-rpomofplgwg6hs6vczjlaf-438235914089.europe-west2.run.app/sitemap.xml
+Sitemap: https://klassora.vercel.app/sitemap.xml

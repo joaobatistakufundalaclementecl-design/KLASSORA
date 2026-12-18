@@ -10,6 +10,7 @@ export type AccountStatus = 'active' | 'suspended';
 export interface User {
   id: string;
   name: string;
+  username?: string;
   email: string;
   password?: string;
   secondPassword?: string;
@@ -29,7 +30,11 @@ export interface Lesson {
   title: string;
   durationMinutes: number;
   videoUrl: string;
+  videoFileName?: string;
+  videoSourceType?: 'upload' | 'recording' | 'builtin';
   materialSummary: string;
+  materialUrl?: string;
+  materialFileName?: string;
   materialDownloadLabel?: string;
 }
 
@@ -88,7 +93,12 @@ export interface Order {
   sellerNetKz: number; // 80%
   paymentMethod: string;
   paymentReference: string;
-  status: 'confirmed' | 'pending_verification';
+  proofUrl?: string;
+  proofFileName?: string;
+  status: 'confirmed' | 'pending_verification' | 'rejected';
+  reviewedByName?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 
@@ -229,6 +239,8 @@ export interface PlatformSettings {
   neutralizedAt?: string;
   reactivatedByName?: string;
   reactivatedAt?: string;
+  extraYieldsEnabled?: boolean;
+  extraYieldsPausedReason?: string;
   updatedAt: string;
 }
 
@@ -249,6 +261,78 @@ export interface WithdrawalRecord {
   createdAt: string;
 }
 
+export interface DepositRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  amountKz: number;
+  balanceBeforeKz: number;
+  balanceAfterKz: number;
+  method: 'Multicaixa Express' | 'Transferência Bancária IBAN' | 'Depósito Presencial / Comprovativo';
+  reference: string;
+  proofUrl?: string;
+  proofFileName?: string;
+  notes?: string;
+  status: 'pending_approval' | 'confirmed' | 'rejected';
+  reviewedByName?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  createdAt: string;
+}
+
+export type ExtraYieldPlanId = 'plano_15d' | 'plano_30d' | 'plano_90d' | 'plano_180d';
+
+export interface ExtraYieldRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  planId: ExtraYieldPlanId;
+  planName: string;
+  termDays: 15 | 30 | 90 | 180;
+  principalKz: number;
+  bonusKz: number;
+  totalReturnKz: number;
+  fundingMethod: 'Saldo da Carteira KLASSORA' | 'Multicaixa Express' | 'Transferência Bancária IBAN';
+  reference: string;
+  proofUrl?: string;
+  proofFileName?: string;
+  notes?: string;
+  status: 'pending_approval' | 'active' | 'paused' | 'matured' | 'rejected' | 'cancelled';
+  maturityAt: string;
+  createdAt: string;
+  approvedAt?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  adminNotes?: string;
+  creditedAt?: string;
+}
+
+export interface BankTransferProof {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  category:
+    | 'Depósito / Transferência Geral'
+    | 'Pagamento de Produto'
+    | 'Rendimento Extra'
+    | 'Repasse / Transferência Administrativa';
+  amountKz: number;
+  method: 'Multicaixa Express' | 'Transferência Bancária IBAN' | 'Depósito Presencial / Comprovativo';
+  reference: string;
+  proofUrl: string;
+  proofFileName: string;
+  notes?: string;
+  status: 'pending_approval' | 'approved' | 'rejected';
+  reviewedByName?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  createdAt: string;
+}
+
 export interface PlatformState {
   users: User[];
   courses: Course[];
@@ -259,6 +343,9 @@ export interface PlatformState {
   warnings: InstructorWarning[];
   payouts: PayoutRecord[];
   withdrawals: WithdrawalRecord[];
+  deposits: DepositRecord[];
+  extraYields: ExtraYieldRecord[];
+  transferProofs: BankTransferProof[];
   messages: InternalMessage[];
   complaints: Complaint[];
   adminRequests: AdminChangeRequest[];

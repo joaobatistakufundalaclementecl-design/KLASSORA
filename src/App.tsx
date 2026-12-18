@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { LogOut, MessageCircle, Power, ShieldOff } from 'lucide-react';
+import { GraduationCap, LogOut, MessageCircle, Power, ShieldOff, Video } from 'lucide-react';
 import { PlatformProvider, usePlatform } from './context/PlatformContext';
 import { OFFICIAL_PLATFORM_PHONE, OFFICIAL_PLATFORM_PHONE_RAW } from './data/seedData';
 import { AppRoute, Navbar } from './components/Navbar';
@@ -9,7 +9,7 @@ import { CourseDetailView } from './components/CourseDetailView';
 import { BookMarketplace } from './components/BookMarketplace';
 import { AuthView } from './components/AuthView';
 import { StudentDashboard } from './components/StudentDashboard';
-import { InstructorDashboard } from './components/InstructorDashboard';
+import { InstructorDashboard, InstructorDashboardTab } from './components/InstructorDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { MessagesPanel } from './components/MessagesPanel';
 import { OfficialContactsSection } from './components/OfficialContactsSection';
@@ -35,11 +35,41 @@ const AppShell: React.FC = () => {
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [authRole, setAuthRole] = useState<'student' | 'instructor' | 'seller'>('student');
   const [instructorInitialTab, setInstructorInitialTab] = useState<
-    'courses' | 'books' | 'students' | 'finance' | 'discipline' | 'wallet' | undefined
+    InstructorDashboardTab | undefined
   >(undefined);
+  const [dashboardMode, setDashboardMode] = useState<'student' | 'instructor'>('student');
   const [msgInit, setMsgInit] = useState<{ recipientId?: string; subject?: string }>({});
   const [adminLoginBusy, setAdminLoginBusy] = useState(false);
   const [neutralizedAuthMsg, setNeutralizedAuthMsg] = useState<string | null>(null);
+  const [invitedBy, setInvitedBy] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    const val = new URLSearchParams(window.location.search).get('convite');
+    return val ? val.slice(0, 60) : undefined;
+  });
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (currentUser.role === 'instructor' || currentUser.role === 'seller') {
+      setDashboardMode('instructor');
+    } else if (currentUser.role === 'student') {
+      setDashboardMode('student');
+    }
+  }, [currentUser?.id, currentUser?.role]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const convite = params.get('convite');
+    const perfil = params.get('perfil');
+    if (convite && !currentUser) {
+      setInvitedBy(convite.slice(0, 60));
+      setAuthTab('register');
+      if (perfil === 'instructor' || perfil === 'seller' || perfil === 'student') {
+        setAuthRole(perfil);
+      }
+      setRoute('auth');
+    }
+  }, [currentUser]);
 
   useEffect(() => {
     if (route === 'auth' && currentUser && !needsOnboarding && !needsPasswordUnlock && !suspendedNotice) {
@@ -73,12 +103,14 @@ const AppShell: React.FC = () => {
       courseId?: string;
       authTab?: 'login' | 'register';
       authRole?: 'student' | 'instructor' | 'seller';
-      instructorTab?: 'courses' | 'books';
+      instructorTab?: InstructorDashboardTab;
+      dashboardMode?: 'student' | 'instructor';
     }
   ) => {
     if (options?.courseId) setSelectedCourseId(options.courseId);
     if (options?.authTab) setAuthTab(options.authTab);
     if (options?.authRole) setAuthRole(options.authRole);
+    if (options?.dashboardMode) setDashboardMode(options.dashboardMode);
     setInstructorInitialTab(options?.instructorTab);
     setRoute(nextRoute);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -99,24 +131,71 @@ const AppShell: React.FC = () => {
         />
       );
     }
-    if (currentUser.role === 'student') {
+    if (currentUser.role === 'main_admin' || currentUser.role === 'aux_admin') {
       return (
-        <StudentDashboard
-          onOpenCourse={(courseId) => navigate('course_detail', { courseId })}
-          onBrowseCourses={() => navigate('courses')}
-        />
+        <AdminDashboard onOpenCourse={(courseId) => navigate('course_detail', { courseId })} />
       );
     }
-    if (currentUser.role === 'instructor' || currentUser.role === 'seller') {
-      return (
-        <InstructorDashboard
-          initialTab={instructorInitialTab}
-          onOpenCourse={(courseId) => navigate('course_detail', { courseId })}
-        />
-      );
-    }
+
     return (
-      <AdminDashboard onOpenCourse={(courseId) => navigate('course_detail', { courseId })} />
+      <div>
+        <div className="bg-white border-b border-slate-200">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-slate-600">
+              <strong className="text-slate-900">Conta Dupla KLASSORA:</strong> Alterne livremente entre estudar/comprar como <strong>Aluno</strong> e criar/vender como <strong>Formador</strong>.
+            </p>
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setDashboardMode('student')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  dashboardMode === 'student'
+                    ? 'bg-white text-[#0F766E] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>Painel do Aluno</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDashboardMode('instructor')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  dashboardMode === 'instructor'
+                    ? 'bg-white text-[#0F766E] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span>Painel do Formador</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {dashboardMode === 'student' ? (
+          <StudentDashboard
+            onOpenCourse={(courseId) => navigate('course_detail', { courseId })}
+            onBrowseCourses={() => navigate('courses')}
+            onBrowseBooks={() => navigate('books')}
+            onSwitchToInstructor={() => {
+              setDashboardMode('instructor');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        ) : (
+          <InstructorDashboard
+            initialTab={instructorInitialTab}
+            onOpenCourse={(courseId) => navigate('course_detail', { courseId })}
+            onBrowseCourses={() => navigate('courses')}
+            onBrowseBooks={() => navigate('books')}
+            onSwitchToStudent={() => {
+              setDashboardMode('student');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+      </div>
     );
   };
 
@@ -286,11 +365,8 @@ const AppShell: React.FC = () => {
                     navigate('auth', { authTab: 'register', authRole: 'seller' });
                     return;
                   }
-                  if (currentUser.role === 'student') {
-                    navigate('auth', { authTab: 'register', authRole: 'seller' });
-                    return;
-                  }
-                  navigate('dashboard', { instructorTab: 'books' });
+                  setDashboardMode('instructor');
+                  navigate('dashboard', { instructorTab: 'books', dashboardMode: 'instructor' });
                 }}
                 onOpenMessages={openMessages}
               />
@@ -313,9 +389,10 @@ const AppShell: React.FC = () => {
 
             {route === 'auth' && (
               <AuthView
-                key={`${authTab}-${authRole}`}
+                key={`${authTab}-${authRole}-${invitedBy || ''}`}
                 initialTab={authTab}
                 initialRole={authRole}
+                invitedBy={invitedBy}
                 onSuccess={() => navigate('dashboard')}
               />
             )}

@@ -1,6 +1,66 @@
-import { PlatformState } from '../types';
+import { ExtraYieldPlanId, PlatformState } from '../types';
 
 export const WITHDRAWAL_ADMIN_FEE_RATE = 0.2;
+
+export interface ExtraYieldPlan {
+  id: ExtraYieldPlanId;
+  name: string;
+  termDays: 15 | 30 | 90 | 180;
+  bonusRate: number;
+  multiplierLabel: string;
+  description: string;
+  examplePrincipalKz: number;
+  exampleTotalKz: number;
+}
+
+export const EXTRA_YIELD_MIN_BALANCE_KZ = 2000;
+
+export const EXTRA_YIELD_PLANS: ExtraYieldPlan[] = [
+  {
+    id: 'plano_15d',
+    name: 'Plano Quinzenal (15 Dias)',
+    termDays: 15,
+    bonusRate: 0.25,
+    multiplierLabel: '+25% de acréscimo (1,25x)',
+    description:
+      'Requer saldo mínimo de 2.000 Kz na carteira e aprovação do Administrador Principal. Ex: ativa 2.000 Kz e em 15 dias aumenta +500 Kz (recebe 2.500 Kz).',
+    examplePrincipalKz: 2000,
+    exampleTotalKz: 2500,
+  },
+  {
+    id: 'plano_30d',
+    name: 'Plano Mensal (30 Dias)',
+    termDays: 30,
+    bonusRate: 0.5,
+    multiplierLabel: '+50% de acréscimo (1,5x)',
+    description:
+      'Requer saldo mínimo de 2.000 Kz na carteira e aprovação do Administrador Principal. Ex: ativa 2.000 Kz e em 30 dias aumenta +1.000 Kz (recebe 3.000 Kz).',
+    examplePrincipalKz: 2000,
+    exampleTotalKz: 3000,
+  },
+  {
+    id: 'plano_90d',
+    name: 'Plano Trimestral (90 Dias)',
+    termDays: 90,
+    bonusRate: 1.5,
+    multiplierLabel: '+150% de acréscimo (2,5x)',
+    description:
+      'Requer saldo mínimo de 2.000 Kz na carteira e aprovação do Administrador Principal. Ex: ativa 2.000 Kz e em 90 dias aumenta +3.000 Kz (recebe 5.000 Kz).',
+    examplePrincipalKz: 2000,
+    exampleTotalKz: 5000,
+  },
+  {
+    id: 'plano_180d',
+    name: 'Plano Semestral (180 Dias)',
+    termDays: 180,
+    bonusRate: 3.0,
+    multiplierLabel: '+300% de acréscimo (4x)',
+    description:
+      'Requer saldo mínimo de 2.000 Kz na carteira e aprovação do Administrador Principal. Ex: ativa 2.000 Kz e em 180 dias aumenta +6.000 Kz (recebe 8.000 Kz).',
+    examplePrincipalKz: 2000,
+    exampleTotalKz: 8000,
+  },
+];
 
 export const GENERATED_IMAGES = {
   hero: '/src/assets/images/hero_klassora_studio_1796115623589.jpg',
@@ -28,7 +88,7 @@ export const BOOK_CATEGORIES = [
   'Literatura e Ensaios',
 ];
 
-export const OFFICIAL_PLATFORM_URL = 'https://ai.studio/apps/c199ce55-8ed1-4de6-a39c-36c1da91f023?fullscreenApplet=true';
+export const OFFICIAL_PLATFORM_URL = 'https://klassora.vercel.app';
 export const OFFICIAL_PLATFORM_PHONE = '+244 964 856 978';
 export const OFFICIAL_PLATFORM_PHONE_RAW = '244964856978';
 
@@ -466,6 +526,9 @@ export const INITIAL_PLATFORM_STATE: PlatformState = {
     },
   ],
   withdrawals: [],
+  deposits: [],
+  extraYields: [],
+  transferProofs: [],
   messages: [
     {
       id: 'MSG-001',

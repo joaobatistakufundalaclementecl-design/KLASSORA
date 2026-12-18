@@ -7,6 +7,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 60 },
         "email": { "type": "string", "maxLength": 160 },
         "phone": { "type": "string", "maxLength": 40 },
         "secondPassword": { "type": "string", "maxLength": 64 },
@@ -28,6 +29,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 60 },
         "role": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
         "status": { "type": "string", "enum": ["active", "suspended"] },
         "bio": { "type": "string", "maxLength": 600 },
@@ -94,7 +96,12 @@
         "sellerNetKz": { "type": "number" },
         "paymentMethod": { "type": "string", "maxLength": 120 },
         "paymentReference": { "type": "string", "maxLength": 80 },
-        "status": { "type": "string", "enum": ["confirmed", "pending_verification"] },
+        "proofUrl": { "type": "string", "maxLength": 500 },
+        "proofFileName": { "type": "string", "maxLength": 200 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["confirmed", "pending_verification", "rejected"] },
         "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["id", "buyerId", "buyerName", "sellerId", "sellerName", "itemType", "itemId", "itemTitle", "grossAmountKz", "platformCommissionKz", "sellerNetKz", "paymentMethod", "paymentReference", "status", "createdAt"]
@@ -192,6 +199,98 @@
         "id", "userId", "userName", "userRole", "grossAmountKz", "adminFeeKz",
         "netAmountKz", "balanceBeforeKz", "remainingBalanceKz", "method",
         "destination", "reference", "status", "createdAt"
+      ]
+    },
+    "DepositRecord": {
+      "title": "DepositRecord",
+      "description": "Depósito realizado por formador, aluno ou vendedor para carregar a carteira e comprar cursos ou livros na plataforma.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "userRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "amountKz": { "type": "number" },
+        "balanceBeforeKz": { "type": "number" },
+        "balanceAfterKz": { "type": "number" },
+        "method": { "type": "string", "enum": ["Multicaixa Express", "Transferência Bancária IBAN", "Depósito Presencial / Comprovativo"] },
+        "reference": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "proofUrl": { "type": "string", "maxLength": 500 },
+        "proofFileName": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending_approval", "confirmed", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": [
+        "id", "userId", "userName", "userRole", "amountKz",
+        "balanceBeforeKz", "balanceAfterKz", "method",
+        "reference", "status", "createdAt"
+      ]
+    },
+    "ExtraYieldRecord": {
+      "title": "ExtraYieldRecord",
+      "description": "Aplicação em Rendimentos Extras (mínimo 2.000 Kz na carteira) sujeita à aprovação do Administrador Principal, com valor cativo durante o prazo combinado e acréscimo na carteira digital.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "userRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "planId": { "type": "string", "enum": ["plano_15d", "plano_30d", "plano_90d", "plano_180d"] },
+        "planName": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "termDays": { "type": "number" },
+        "principalKz": { "type": "number" },
+        "bonusKz": { "type": "number" },
+        "totalReturnKz": { "type": "number" },
+        "fundingMethod": { "type": "string", "enum": ["Saldo da Carteira KLASSORA", "Multicaixa Express", "Transferência Bancária IBAN"] },
+        "reference": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "proofUrl": { "type": "string", "maxLength": 500 },
+        "proofFileName": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "approvedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "adminNotes": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending_approval", "active", "paused", "matured", "rejected", "cancelled"] },
+        "maturityAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "creditedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": [
+        "id", "userId", "userName", "userRole", "planId", "planName", "termDays",
+        "principalKz", "bonusKz", "totalReturnKz", "fundingMethod", "reference",
+        "status", "maturityAt", "createdAt"
+      ]
+    },
+    "BankTransferProof": {
+      "title": "BankTransferProof",
+      "description": "Comprovativo de transferência bancária enviado por aluno, formador ou administrador auxiliar diretamente para análise e aprovação do Administrador Principal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "userRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "category": { "type": "string", "enum": ["Depósito / Transferência Geral", "Pagamento de Produto", "Rendimento Extra", "Repasse / Transferência Administrativa"] },
+        "amountKz": { "type": "number" },
+        "method": { "type": "string", "enum": ["Transferência Bancária IBAN", "Multicaixa Express", "Depósito Presencial / Comprovativo"] },
+        "reference": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "proofUrl": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "proofFileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "rejected"] },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": [
+        "id", "userId", "userName", "userRole", "category", "amountKz",
+        "method", "reference", "proofUrl", "proofFileName", "status", "createdAt"
       ]
     },
     "InternalMessage": {
@@ -301,9 +400,38 @@
         "neutralizedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
         "reactivatedByName": { "type": "string", "maxLength": 120 },
         "reactivatedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "extraYieldsEnabled": { "type": "boolean" },
+        "extraYieldsPausedReason": { "type": "string", "maxLength": 400 },
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["id", "isNeutralized", "updatedAt"]
+    },
+    "CourseMedia": {
+      "title": "CourseMedia",
+      "description": "Metadados de vídeo gravado, material de apoio ou comprovativo bancário enviado dentro da plataforma KLASSORA.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["video", "material", "receipt"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "contentType": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "chunkCount": { "type": "number" },
+        "totalBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "ownerId", "kind", "fileName", "contentType", "chunkCount", "totalBytes", "createdAt"]
+    },
+    "CourseMediaChunk": {
+      "title": "CourseMediaChunk",
+      "description": "Segmento binário codificado em base64 (< 700 KB) de um vídeo ou material da aula.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "number" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 700000 }
+      },
+      "required": ["id", "index", "data"]
     }
   },
   "firestore": {
@@ -347,6 +475,18 @@
       "schema": { "$ref": "#/entities/WithdrawalRecord" },
       "description": "Levantamentos efetuados pelos utilizadores com taxa administrativa automática de 20%."
     },
+    "/deposits/{depositId}": {
+      "schema": { "$ref": "#/entities/DepositRecord" },
+      "description": "Depósitos realizados pelos alunos e formadores na carteira KLASSORA para compras na plataforma."
+    },
+    "/extraYields/{yieldId}": {
+      "schema": { "$ref": "#/entities/ExtraYieldRecord" },
+      "description": "Valores cativos em Rendimentos Extras sujeitos a aprovação do Administrador Principal e crédito com acréscimo na carteira digital."
+    },
+    "/transferProofs/{proofId}": {
+      "schema": { "$ref": "#/entities/BankTransferProof" },
+      "description": "Comprovativos de transferência bancária submetidos por alunos, formadores e administradores auxiliares para análise do Administrador Principal."
+    },
     "/messages/{messageId}": {
       "schema": { "$ref": "#/entities/InternalMessage" },
       "description": "Mensagens internas entre utilizadores."
@@ -370,6 +510,14 @@
     "/platformSettings/{settingId}": {
       "schema": { "$ref": "#/entities/PlatformSettings" },
       "description": "Estado global da plataforma para neutralização manual de emergência e reativação."
+    },
+    "/courseMedia/{mediaId}": {
+      "schema": { "$ref": "#/entities/CourseMedia" },
+      "description": "Metadados de vídeos de aulas e materiais de apoio hospedados na plataforma."
+    },
+    "/courseMedia/{mediaId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CourseMediaChunk" },
+      "description": "Blocos ordenados de vídeo ou material vinculados ao respetivo CourseMedia."
     }
   }
 }

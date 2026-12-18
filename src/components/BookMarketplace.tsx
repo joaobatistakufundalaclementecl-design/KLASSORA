@@ -18,7 +18,7 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
   onOpenSellBook,
   onOpenMessages,
 }) => {
-  const { state, currentUser, hasPurchasedBook, purchaseBook } = usePlatform();
+  const { state, currentUser, hasPurchasedBook, hasPendingOrder, purchaseBook } = usePlatform();
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('Todos');
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
@@ -140,6 +140,10 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>Adquirido</span>
                     </span>
+                  ) : hasPendingOrder('book', book.id) ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                      Aguarda Admin
+                    </span>
                   ) : (
                     <span className="text-base font-bold text-[#0F766E] tabular-nums whitespace-nowrap shrink-0">
                       {formatKz(book.priceKz)}
@@ -211,20 +215,26 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
                   </div>
 
                   <div className="flex flex-col sm:flex-row gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!currentUser) {
-                          setSelectedBook(null);
-                          onRequireAuth();
-                          return;
-                        }
-                        setCheckoutBook(selectedBook);
-                      }}
-                      className="flex-1 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
-                    >
-                      {hasPurchasedBook(selectedBook.id) ? 'Comprar Novo Exemplar' : 'Comprar Livro'}
-                    </button>
+                    {hasPendingOrder('book', selectedBook.id) ? (
+                      <div className="flex-1 py-2.5 px-3 text-center text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg">
+                        Pagamento submetido · Aguarda Aprovação do Administrador Principal
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!currentUser) {
+                            setSelectedBook(null);
+                            onRequireAuth();
+                            return;
+                          }
+                          setCheckoutBook(selectedBook);
+                        }}
+                        className="flex-1 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                      >
+                        {hasPurchasedBook(selectedBook.id) ? 'Comprar Novo Exemplar' : 'Comprar Livro'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -257,10 +267,10 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
           itemType="book"
           sellerName={checkoutBook.sellerName}
           priceKz={checkoutBook.priceKz}
-          onConfirm={async (method, ref) => {
-            const res = await purchaseBook(checkoutBook.id, method, ref);
+          onConfirm={async (method, ref, proof) => {
+            const res = await purchaseBook(checkoutBook.id, method, ref, proof);
             if (res.ok) {
-              setNotice(`Compra confirmada: "${checkoutBook.title}". Consulte o recibo no seu painel.`);
+              setNotice(res.message);
               setSelectedBook(null);
             }
             return res;

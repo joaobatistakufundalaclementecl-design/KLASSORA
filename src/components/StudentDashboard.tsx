@@ -1,22 +1,29 @@
 import React, { useState } from 'react';
-import { Award, BookOpen, GraduationCap, Receipt, User as UserIcon } from 'lucide-react';
+import { ArrowDownCircle, Award, BookOpen, GraduationCap, Receipt, TrendingUp, User as UserIcon, UserPlus, Video, Wallet } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import { Certificate } from '../types';
 import { formatDatePt, formatKz, getCourseTotalLessons } from '../utils/format';
 import { CertificateModal } from './CertificateModal';
+import { ExtraYieldsPanel } from './ExtraYieldsPanel';
+import { InviteFriendCard } from './InviteFriendCard';
 import { WalletPhase2Card } from './WalletPhase2Card';
 
 interface StudentDashboardProps {
   onOpenCourse: (courseId: string) => void;
   onBrowseCourses: () => void;
+  onBrowseBooks?: () => void;
+  onSwitchToInstructor?: () => void;
 }
 
 export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   onOpenCourse,
   onBrowseCourses,
+  onBrowseBooks,
+  onSwitchToInstructor,
 }) => {
   const { state, currentUser, updateProfile, getCreatorFinancials } = usePlatform();
-  const [tab, setTab] = useState<'courses' | 'certificates' | 'purchases' | 'profile'>('courses');
+  const [tab, setTab] = useState<'courses' | 'certificates' | 'purchases' | 'wallet' | 'extra_yields' | 'invite' | 'profile'>('courses');
+  const [walletInitialSection, setWalletInitialSection] = useState<'deposit' | 'withdraw'>('deposit');
   const [selectedCert, setSelectedCert] = useState<Certificate | null>(null);
 
   const [name, setName] = useState(currentUser?.name || '');
@@ -29,6 +36,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const myEnrollments = state.enrollments.filter((e) => e.studentId === currentUser.id);
   const myCertificates = state.certificates.filter((c) => c.studentId === currentUser.id);
   const myOrders = state.orders.filter((o) => o.buyerId === currentUser.id);
+  const myCreatedCoursesCount = state.courses.filter((c) => c.instructorId === currentUser.id).length;
+  const myCreatedBooksCount = state.books.filter((b) => b.sellerId === currentUser.id).length;
+  const myCreatorItemsCount = myCreatedCoursesCount + myCreatedBooksCount;
   const myFinancials = getCreatorFinancials(currentUser.id);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -43,27 +53,79 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-6">
         <div className="space-y-1">
-          <p className="text-xs font-medium text-[#0F766E]">Painel do Aluno</p>
+          <p className="text-xs font-medium text-[#0F766E]">
+            Painel do Aluno · Pode também publicar cursos e livros como Formador
+          </p>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
             Olá, {currentUser.name}
           </h1>
+          {(currentUser.username || currentUser.phone) && (
+            <p className="text-xs font-medium text-slate-500">
+              {currentUser.username ? `@${currentUser.username}` : ''}
+              {currentUser.username && currentUser.phone ? ' · ' : ''}
+              {currentUser.phone || ''}
+            </p>
+          )}
           <p className="text-sm text-slate-600">
-            Acompanhe os seus cursos comprados, aulas em vídeo, certificados e histórico de compras.
+            Acompanhe os seus cursos comprados, aulas em vídeo, certificados ou atue como formador.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onBrowseCourses}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <BookOpen className="w-4 h-4" />
-          <span>Explorar Catálogo</span>
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {onSwitchToInstructor && (
+            <button
+              type="button"
+              onClick={onSwitchToInstructor}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Video className="w-4 h-4" />
+              <span>
+                Modo Formador{myCreatorItemsCount > 0 ? ` (${myCreatorItemsCount})` : ''}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setTab('extra_yields')}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] text-sm font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <TrendingUp className="w-4 h-4" />
+            <span>Rendimentos Extras</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setWalletInitialSection('deposit');
+              setTab('wallet');
+            }}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] text-sm font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowDownCircle className="w-4 h-4" />
+            <span>Fazer Depósito</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBrowseCourses}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <BookOpen className="w-4 h-4" />
+            <span>Explorar Cursos</span>
+          </button>
+          {onBrowseBooks && (
+            <button
+              type="button"
+              onClick={onBrowseBooks}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <BookOpen className="w-4 h-4" />
+              <span>Ver Livros</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs text-slate-500">Cursos Comprados</p>
           <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
@@ -83,10 +145,37 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Total Investido</p>
+          <p className="text-xs text-slate-500">Total Investido (Aprovado)</p>
           <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">
-            {formatKz(myOrders.reduce((acc, o) => acc + o.grossAmountKz, 0))}
+            {formatKz(
+              myOrders
+                .filter((o) => o.status === 'confirmed')
+                .reduce((acc, o) => acc + o.grossAmountKz, 0)
+            )}
           </p>
+        </div>
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 col-span-2 sm:col-span-1 flex flex-col justify-between">
+          <div>
+            <p className="text-xs font-medium text-emerald-900">Saldo na Carteira</p>
+            <p className="text-2xl font-bold text-[#0F766E] tabular-nums mt-1">
+              {formatKz(myFinancials.availableBalanceKz)}
+            </p>
+            {myFinancials.lockedYieldKz > 0 && (
+              <p className="text-[11px] font-medium text-amber-800 tabular-nums mt-0.5">
+                Cativo: {formatKz(myFinancials.lockedYieldKz)}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setWalletInitialSection('deposit');
+              setTab('wallet');
+            }}
+            className="text-left text-xs font-semibold text-[#0F766E] hover:underline mt-1 cursor-pointer"
+          >
+            + Depositar saldo para compras
+          </button>
         </div>
       </div>
 
@@ -97,7 +186,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             { id: 'courses', label: 'Cursos e Progresso', icon: GraduationCap },
             { id: 'certificates', label: 'Certificados', icon: Award },
             { id: 'purchases', label: 'Histórico de Compras', icon: Receipt },
-            { id: 'profile', label: 'Dados Pessoais, Carteira e Levantamentos', icon: UserIcon },
+            { id: 'wallet', label: 'Depósito e Levantamento', icon: Wallet },
+            { id: 'extra_yields', label: 'Rendimentos Extras', icon: TrendingUp },
+            { id: 'invite', label: 'Convidar Amigo', icon: UserPlus },
+            { id: 'profile', label: 'Perfil e Dados Pessoais', icon: UserIcon },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -238,51 +330,86 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <th className="py-3 px-4">Referência</th>
-                  <th className="py-3 px-4">Item</th>
-                  <th className="py-3 px-4">Tipo</th>
-                  <th className="py-3 px-4">Método</th>
-                  <th className="py-3 px-4">Data</th>
-                  <th className="py-3 px-4 text-right">Valor</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {myOrders.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
-                      Nenhuma compra registada.
-                    </td>
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Referência</th>
+                    <th className="py-3 px-4">Item</th>
+                    <th className="py-3 px-4">Tipo</th>
+                    <th className="py-3 px-4">Método</th>
+                    <th className="py-3 px-4">Estado</th>
+                    <th className="py-3 px-4">Data</th>
+                    <th className="py-3 px-4 text-right">Valor</th>
                   </tr>
-                ) : (
-                  myOrders.map((ord) => (
-                    <tr key={ord.id} className="hover:bg-slate-50">
-                      <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums">
-                        {ord.paymentReference}
-                      </td>
-                      <td className="py-3 px-4 font-medium text-slate-900">{ord.itemTitle}</td>
-                      <td className="py-3 px-4 text-xs text-slate-600">
-                        {ord.itemType === 'course' ? 'Curso' : 'Livro'}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">{ord.paymentMethod}</td>
-                      <td className="py-3 px-4 text-xs text-slate-500 tabular-nums">
-                        {formatDatePt(ord.createdAt)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
-                        {formatKz(ord.grossAmountKz)}
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {myOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-slate-500">
+                        Nenhuma compra registada.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
+                  ) : (
+                    myOrders.map((ord) => (
+                      <tr key={ord.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums">
+                          {ord.paymentReference}
+                        </td>
+                        <td className="py-3 px-4 font-medium text-slate-900">{ord.itemTitle}</td>
+                        <td className="py-3 px-4 text-xs text-slate-600">
+                          {ord.itemType === 'course' ? 'Curso' : 'Livro'}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600">{ord.paymentMethod}</td>
+                        <td className="py-3 px-4 text-xs">
+                          {ord.status === 'confirmed' ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-[#0F766E] border border-emerald-200">
+                              Aprovado
+                            </span>
+                          ) : ord.status === 'rejected' ? (
+                            <div>
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200">
+                                Rejeitado
+                              </span>
+                              {ord.rejectionReason && (
+                                <span className="block text-[11px] text-red-700 mt-0.5">
+                                  {ord.rejectionReason}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                              Aguarda Admin
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-500 tabular-nums">
+                          {formatDatePt(ord.createdAt)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-semibold text-slate-900 tabular-nums">
+                          {formatKz(ord.grossAmountKz)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
             </table>
           </div>
         </div>
       )}
 
+      {tab === 'wallet' && (
+        <WalletPhase2Card
+          availableBalanceKz={myFinancials.availableBalanceKz}
+          initialSection={walletInitialSection}
+        />
+      )}
+
+      {tab === 'extra_yields' && <ExtraYieldsPanel />}
+
+      {tab === 'invite' && <InviteFriendCard />}
+
       {tab === 'profile' && (
         <div className="space-y-6">
+          <InviteFriendCard />
           <form
             onSubmit={handleSaveProfile}
             className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
@@ -338,7 +465,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </button>
           </form>
 
-          <WalletPhase2Card availableBalanceKz={myFinancials.availableBalanceKz} />
+          <WalletPhase2Card
+            availableBalanceKz={myFinancials.availableBalanceKz}
+            initialSection="deposit"
+          />
         </div>
       )}
 

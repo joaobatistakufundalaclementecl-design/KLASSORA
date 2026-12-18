@@ -22,6 +22,7 @@ import {
 import { SmartImage } from './SmartImage';
 import { CheckoutModal } from './CheckoutModal';
 import { CertificateModal } from './CertificateModal';
+import { resolvePlatformMediaBlob } from '../utils/mediaStorage';
 
 interface CourseDetailViewProps {
   courseId: string;
@@ -59,6 +60,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
     isEnrolled,
     getEnrollment,
     purchaseCourse,
+    hasPendingOrder,
     toggleLessonComplete,
   } = usePlatform();
 
@@ -72,11 +74,86 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   // Interactive built-in video player state
   const [isPlaying, setIsPlaying] = useState(false);
   const [playProgressPct, setPlayProgressPct] = useState(0);
+  const [resolvedCloudVideoUrl, setResolvedCloudVideoUrl] = useState<string | null>(null);
+  const [loadingCloudVideo, setLoadingCloudVideo] = useState(false);
+  const [cloudVideoError, setCloudVideoError] = useState<string | null>(null);
+  const [downloadingMaterial, setDownloadingMaterial] = useState(false);
+
+  const enrolled = course ? isEnrolled(course.id) : false;
+  const pendingPurchase =
+    course && !enrolled ? hasPendingOrder('course', course.id) : false;
+  const rejectedOrder =
+    course && currentUser && !enrolled
+      ? state.orders.find(
+          (o) =>
+            o.buyerId === currentUser.id &&
+            o.itemType === 'course' &&
+            o.itemId === course.id &&
+            o.status === 'rejected'
+        )
+      : undefined;
+  const isOwnerOrAdmin = Boolean(
+    course &&
+      (currentUser?.id === course.instructorId ||
+        currentUser?.role === 'main_admin' ||
+        currentUser?.role === 'aux_admin')
+  );
+  const hasAccess = enrolled || isOwnerOrAdmin;
+
+  let activeLesson: Lesson | null = null;
+  if (course) {
+    for (const mod of course.modules) {
+      const found = mod.lessons.find((l) => l.id === activeLessonId);
+      if (found) {
+        activeLesson = found;
+        break;
+      }
+    }
+    if (!activeLesson && firstLesson) activeLesson = firstLesson;
+  }
+
+  const activeLessonVideoRaw = activeLesson?.videoUrl || '';
 
   useEffect(() => {
     setIsPlaying(false);
     setPlayProgressPct(0);
   }, [activeLessonId]);
+
+  useEffect(() => {
+    let active = true;
+    let createdBlobUrl: string | null = null;
+    setCloudVideoError(null);
+
+    if (hasAccess && activeLessonVideoRaw.startsWith('klmedia://')) {
+      setLoadingCloudVideo(true);
+      setResolvedCloudVideoUrl(null);
+      resolvePlatformMediaBlob(activeLessonVideoRaw)
+        .then((res) => {
+          if (!active) {
+            if (res.isObjectUrl) URL.revokeObjectURL(res.objectUrl);
+            return;
+          }
+          if (res.isObjectUrl) createdBlobUrl = res.objectUrl;
+          setResolvedCloudVideoUrl(res.objectUrl);
+          setLoadingCloudVideo(false);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setLoadingCloudVideo(false);
+          setCloudVideoError(
+            err instanceof Error ? err.message : 'Não foi possível carregar o vídeo da aula.'
+          );
+        });
+    } else {
+      setLoadingCloudVideo(false);
+      setResolvedCloudVideoUrl(null);
+    }
+
+    return () => {
+      active = false;
+      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
+    };
+  }, [hasAccess, activeLessonVideoRaw]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -107,12 +184,6 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
     );
   }
 
-  const enrolled = isEnrolled(course.id);
-  const isOwnerOrAdmin =
-    currentUser?.id === course.instructorId ||
-    currentUser?.role === 'main_admin' ||
-    currentUser?.role === 'aux_admin';
-  const hasAccess = enrolled || isOwnerOrAdmin;
   const enrollment = getEnrollment(course.id);
 
   const totalLessons = getCourseTotalLessons(course.modules);
@@ -126,16 +197,6 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
         (cert) => cert.studentId === currentUser.id && cert.courseId === course.id
       )
     : undefined;
-
-  let activeLesson: Lesson | null = null;
-  for (const mod of course.modules) {
-    const found = mod.lessons.find((l) => l.id === activeLessonId);
-    if (found) {
-      activeLesson = found;
-      break;
-    }
-  }
-  if (!activeLesson && firstLesson) activeLesson = firstLesson;
 
   const handleBuyClick = () => {
     if (!currentUser) {
@@ -151,7 +212,43 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
     window.setTimeout(() => setToast(null), 4000);
   };
 
-  const handleDownloadMaterial = (lesson: Lesson) => {
+  const handleDownloadMaterial = async (lesson: Lesson) => {
+    if (lesson.materialUrl) {
+      if (lesson.materialUrl.startsWith('klmedia://')) {
+        setDownloadingMaterial(true);
+        try {
+          const resolved = await resolvePlatformMediaBlob(lesson.materialUrl);
+          const a = document.createElement('a');
+          a.href = resolved.objectUrl;
+          a.download = lesson.materialFileName || resolved.fileName || 'Material_KLASSORA';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          if (resolved.isObjectUrl) {
+            window.setTimeout(() => URL.revokeObjectURL(resolved.objectUrl), 1500);
+          }
+        } catch (err) {
+          setToast(
+            err instanceof Error ? err.message : 'Erro ao descarregar o material da aula.'
+          );
+          window.setTimeout(() => setToast(null), 4000);
+        } finally {
+          setDownloadingMaterial(false);
+        }
+        return;
+      }
+
+      const a = document.createElement('a');
+      a.href = lesson.materialUrl;
+      a.download = lesson.materialFileName || 'Material_KLASSORA';
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    }
+
     const content = [
       `KLASSORA (ILASORA) — Material de Apoio`,
       `Curso: ${course.title}`,
@@ -170,11 +267,26 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   };
 
   const ytEmbed = activeLesson ? getYouTubeEmbedUrl(activeLesson.videoUrl) : null;
-  const isDirectVideo =
+  const isPendingVideo = Boolean(activeLesson && activeLesson.videoUrl === 'builtin://pending');
+  const isCloudDbVideo = Boolean(
+    activeLesson && activeLesson.videoUrl.startsWith('klmedia://')
+  );
+  const playableDirectVideoUrl = isCloudDbVideo
+    ? resolvedCloudVideoUrl
+    : activeLesson?.videoUrl || null;
+  const isDirectVideo = Boolean(
     activeLesson &&
-    (activeLesson.videoUrl.endsWith('.mp4') ||
-      activeLesson.videoUrl.endsWith('.webm') ||
-      activeLesson.videoUrl.startsWith('data:video'));
+      !ytEmbed &&
+      !isPendingVideo &&
+      !activeLesson.videoUrl.startsWith('builtin://') &&
+      (isCloudDbVideo ||
+        /\.(mp4|webm|mov|m4v|ogg)(\?|$)/i.test(activeLesson.videoUrl) ||
+        activeLesson.videoUrl.includes('firebasestorage.googleapis.com') ||
+        activeLesson.videoUrl.includes('storage.googleapis.com') ||
+        activeLesson.videoUrl.startsWith('data:video') ||
+        activeLesson.videoUrl.startsWith('blob:') ||
+        activeLesson.videoUrl.startsWith('http'))
+  );
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
@@ -234,7 +346,41 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                     allowFullScreen
                   />
                 ) : isDirectVideo ? (
-                  <video src={activeLesson.videoUrl} controls className="w-full h-full" />
+                  loadingCloudVideo ? (
+                    <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-white bg-[#0F172A]">
+                      <div className="w-8 h-8 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" />
+                      <p className="text-xs sm:text-sm text-slate-300">
+                        A carregar vídeo da aula na plataforma...
+                      </p>
+                    </div>
+                  ) : cloudVideoError ? (
+                    <div className="w-full h-full p-6 flex flex-col items-center justify-center text-center text-white bg-[#0F172A] space-y-2">
+                      <p className="text-sm font-semibold text-red-300">{cloudVideoError}</p>
+                    </div>
+                  ) : playableDirectVideoUrl ? (
+                    <video
+                      key={`${activeLesson.id}-${playableDirectVideoUrl}`}
+                      src={playableDirectVideoUrl}
+                      controls
+                      playsInline
+                      controlsList="nodownload"
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="w-full h-full bg-black"
+                    />
+                  ) : null
+                ) : isPendingVideo ? (
+                  <div className="w-full h-full p-6 sm:p-10 flex flex-col items-center justify-center text-center text-white bg-gradient-to-br from-[#0F172A] via-[#13292B] to-[#0F172A] space-y-3">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                      Vídeo da Aula em Preparação
+                    </p>
+                    <h2 className="text-lg sm:text-xl font-bold text-white">
+                      {activeLesson.title}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-300 max-w-md leading-relaxed">
+                      O formador ainda não carregou o ficheiro de vídeo gravado para esta aula. Assim
+                      que o vídeo for enviado dentro da plataforma, aparecerá aqui automaticamente.
+                    </p>
+                  </div>
                 ) : (
                   <div className="w-full h-full p-6 sm:p-10 flex flex-col justify-between text-white bg-gradient-to-br from-[#0F172A] via-[#13292B] to-[#0F172A]">
                     <div className="flex items-center justify-between text-xs text-slate-300">
@@ -338,11 +484,18 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleDownloadMaterial(activeLesson!)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                    disabled={downloadingMaterial}
+                    onClick={() => void handleDownloadMaterial(activeLesson!)}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
-                    <span>{activeLesson.materialDownloadLabel || 'Descarregar Resumo'}</span>
+                    <span>
+                      {downloadingMaterial
+                        ? 'A preparar material...'
+                        : activeLesson.materialUrl
+                        ? `Abrir / Descarregar ${activeLesson.materialFileName || 'Material'}`
+                        : activeLesson.materialDownloadLabel || 'Descarregar Resumo'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -468,7 +621,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                 </div>
 
                 <ul className="space-y-2 text-sm text-slate-600">
-                  <li>Acesso imediato a todos os módulos e vídeos</li>
+                  <li>Acesso completo a todos os módulos e vídeo-aulas após aprovação</li>
                   <li>Materiais complementares incluídos</li>
                   <li>Certificado digital emitido após 100% de conclusão</li>
                   <li>Comunicação direta com o formador</li>
@@ -478,14 +631,29 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
                     Tem acesso de visualização como Formador/Administrador.
                   </div>
+                ) : pendingPurchase ? (
+                  <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1">
+                    <p className="font-bold">Pagamento Submetido · Aguarda Aprovação</p>
+                    <p>
+                      O seu pagamento e comprovativo foram enviados para o Administrador Principal. As vídeo-aulas serão desbloqueadas automaticamente após a aprovação.
+                    </p>
+                  </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={handleBuyClick}
-                    className="w-full py-3 min-h-[44px] text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg transition-colors cursor-pointer"
-                  >
-                    Comprar e Inscrever-se
-                  </button>
+                  <div className="space-y-2.5">
+                    {rejectedOrder && (
+                      <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                        Pedido anterior rejeitado:{' '}
+                        <strong>{rejectedOrder.rejectionReason || 'Comprovativo inválido.'}</strong>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleBuyClick}
+                      className="w-full py-3 min-h-[44px] text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg transition-colors cursor-pointer"
+                    >
+                      Comprar e Submeter para Aprovação
+                    </button>
+                  </div>
                 )}
               </>
             )}
@@ -520,7 +688,13 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
           itemType="course"
           sellerName={course.instructorName}
           priceKz={course.priceKz}
-          onConfirm={(method, ref) => purchaseCourse(course.id, method, ref)}
+          onConfirm={async (method, ref, proof) => {
+            const res = await purchaseCourse(course.id, method, ref, proof);
+            if (res.ok) {
+              setToast(res.message);
+            }
+            return res;
+          }}
           onClose={() => setShowCheckout(false)}
         />
       )}

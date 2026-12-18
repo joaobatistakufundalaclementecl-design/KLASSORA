@@ -1,11 +1,22 @@
 import React, { useState } from 'react';
-import { Check, CheckCircle2, Copy, CreditCard, Landmark, MessageCircle, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  Landmark,
+  MessageCircle,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { usePlatform } from '../context/PlatformContext';
 import {
   OFFICIAL_BANK_ACCOUNTS,
   OFFICIAL_PLATFORM_PHONE,
   OFFICIAL_PLATFORM_PHONE_RAW,
 } from '../data/seedData';
 import { formatKz } from '../utils/format';
+import { ReceiptProofUploader } from './ReceiptProofUploader';
 
 interface CheckoutModalProps {
   itemTitle: string;
@@ -14,10 +25,13 @@ interface CheckoutModalProps {
   priceKz: number;
   onConfirm: (
     paymentMethod: string,
-    paymentReference: string
+    paymentReference: string,
+    proof?: { proofUrl?: string; proofFileName?: string }
   ) => Promise<{ ok: boolean; message: string }>;
   onClose: () => void;
 }
+
+const WALLET_PAYMENT_METHOD = 'Saldo da Carteira KLASSORA';
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   itemTitle,
@@ -27,14 +41,29 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onConfirm,
   onClose,
 }) => {
-  const [method, setMethod] = useState('Transferência Bancária (Registo Fase 1)');
-  const [reference, setReference] = useState(`REF-${Math.floor(100000 + Math.random() * 899999)}`);
+  const { currentUser, getCreatorFinancials } = usePlatform();
+  const walletBalanceKz = currentUser
+    ? Math.max(0, Math.round(getCreatorFinancials(currentUser.id).availableBalanceKz))
+    : 0;
+  const canPayWithWallet = walletBalanceKz >= priceKz;
+
+  const [method, setMethod] = useState(() =>
+    canPayWithWallet ? WALLET_PAYMENT_METHOD : 'Transferência Bancária (Registo Fase 1)'
+  );
+  const [reference, setReference] = useState(() =>
+    canPayWithWallet
+      ? `CART-${Math.floor(100000 + Math.random() * 899999)}`
+      : `REF-${Math.floor(100000 + Math.random() * 899999)}`
+  );
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [proofUrl, setProofUrl] = useState('');
+  const [proofFileName, setProofFileName] = useState('');
 
   const commission = Math.round(priceKz * 0.2);
   const net = priceKz - commission;
+  const isWalletSelected = method === WALLET_PAYMENT_METHOD;
 
   const handleCopy = async (value: string, key: string) => {
     try {
@@ -60,17 +89,50 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     }, 2000);
   };
 
+  const handleMethodChange = (nextMethod: string) => {
+    setMethod(nextMethod);
+    setError('');
+    if (nextMethod === WALLET_PAYMENT_METHOD) {
+      if (!reference.startsWith('CART-')) {
+        setReference(`CART-${Math.floor(100000 + Math.random() * 899999)}`);
+      }
+    } else if (reference.startsWith('CART-')) {
+      setReference(`REF-${Math.floor(100000 + Math.random() * 899999)}`);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSubmitting(true);
-    const res = await onConfirm(method, reference);
-    setSubmitting(false);
-    if (!res.ok) {
-      setError(res.message);
+    if (isWalletSelected && !canPayWithWallet) {
+      setError(
+        `Saldo insuficiente na carteira (${formatKz(walletBalanceKz)}). Faça um depósito na sua área "Depósito" no perfil ou escolha transferência bancária.`
+      );
       return;
     }
-    onClose();
+    if (!isWalletSelected && !proofUrl) {
+      setError(
+        'É obrigatório anexar o comprovativo da transferência bancária antes de submeter a compra para análise do Administrador Principal.'
+      );
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await onConfirm(
+        method,
+        reference,
+        !isWalletSelected ? { proofUrl, proofFileName } : undefined
+      );
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+      onClose();
+    } catch {
+      setError('Não foi possível concluir a compra neste momento. Tente novamente.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const whatsappReceiptText = encodeURIComponent(
@@ -115,95 +177,62 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </p>
           </div>
 
-          {/* Official Platform Bank Accounts */}
-          <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-4 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-              <Landmark className="w-4 h-4 text-[#0F766E]" />
-              <span>Contas Bancárias Oficiais da Plataforma</span>
-            </div>
-            <p className="text-xs text-slate-700">
-              Titular: <strong>{OFFICIAL_BANK_ACCOUNTS.accountHolder}</strong>
-            </p>
-            <div className="space-y-2">
-              {OFFICIAL_BANK_ACCOUNTS.accounts.map((acc) => (
-                <div
-                  key={acc.shortName}
-                  className="bg-white border border-emerald-200/80 rounded-lg p-3 space-y-1.5"
-                >
-                  <p className="text-xs font-bold text-slate-900">{acc.shortName}</p>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-slate-600">
-                      Conta: <strong className="font-mono text-slate-900">{acc.accountNumber}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(acc.accountNumber, `ck-acc-${acc.shortName}`)}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
-                    >
-                      {copiedKey === `ck-acc-${acc.shortName}` ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-600" />
-                          <span>Copiado</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copiar</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-slate-600 truncate">
-                      IBAN: <strong className="font-mono text-slate-900">{acc.iban}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(acc.iban, `ck-iban-${acc.shortName}`)}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
-                    >
-                      {copiedKey === `ck-iban-${acc.shortName}` ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-600" />
-                          <span>Copiado</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copiar</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <span className="text-[11px] text-slate-600">
-                WhatsApp oficial para comprovativo:
+          {/* Wallet Balance Option Card */}
+          <div
+            className={`border rounded-lg p-4 space-y-2 ${
+              canPayWithWallet
+                ? 'bg-emerald-50/80 border-emerald-300'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                <Wallet className="w-4 h-4 text-[#0F766E]" />
+                <span>Pagar com Saldo da Carteira (Depósito)</span>
+              </div>
+              <span className="text-xs font-bold text-[#0F766E] tabular-nums">
+                Disponível: {formatKz(walletBalanceKz)}
               </span>
-              <a
-                href={`https://wa.me/${OFFICIAL_PLATFORM_PHONE_RAW}?text=${whatsappReceiptText}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:underline"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                <span>{OFFICIAL_PLATFORM_PHONE}</span>
-              </a>
             </div>
+            {canPayWithWallet ? (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <span className="text-emerald-900">
+                  Saldo restante após compra:{' '}
+                  <strong className="tabular-nums">{formatKz(walletBalanceKz - priceKz)}</strong>
+                </span>
+                {!isWalletSelected && (
+                  <button
+                    type="button"
+                    onClick={() => handleMethodChange(WALLET_PAYMENT_METHOD)}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-md cursor-pointer self-start sm:self-auto"
+                  >
+                    Usar Saldo da Carteira
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-600">
+                Saldo insuficiente na carteira (faltam{' '}
+                <strong className="tabular-nums">{formatKz(Math.max(0, priceKz - walletBalanceKz))}</strong>).
+                Pode carregar saldo na área <strong>Depósito</strong> do seu perfil ou pagar por transferência bancária abaixo.
+              </p>
+            )}
           </div>
 
+          {/* Payment Method Select */}
           <div className="space-y-3">
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                Método de registo de pagamento (Fase 1)
+                Método de pagamento
               </label>
               <select
                 value={method}
-                onChange={(e) => setMethod(e.target.value)}
+                onChange={(e) => handleMethodChange(e.target.value)}
                 className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
               >
+                <option value={WALLET_PAYMENT_METHOD}>
+                  Saldo da Carteira KLASSORA ({formatKz(walletBalanceKz)})
+                </option>
                 <option value="Transferência Bancária (Registo Fase 1)">
                   Transferência Bancária IBAN (Registo Fase 1)
                 </option>
@@ -216,23 +245,123 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               </select>
             </div>
 
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                Número de Referência / Comprovativo
-              </label>
-              <input
-                type="text"
-                required
-                value={reference}
-                onChange={(e) => setReference(e.target.value)}
-                placeholder="Ex: REF-BFA-10294"
-                className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+            {!isWalletSelected && (
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  Número de Referência / Comprovativo
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={reference}
+                  onChange={(e) => setReference(e.target.value)}
+                  placeholder="Ex: REF-BFA-10294"
+                  className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Official Platform Bank Accounts (shown when bank transfer / manual is selected) */}
+          {!isWalletSelected && (
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                <Landmark className="w-4 h-4 text-[#0F766E]" />
+                <span>Contas Bancárias Oficiais da Plataforma</span>
+              </div>
+              <p className="text-xs text-slate-700">
+                Titular: <strong>{OFFICIAL_BANK_ACCOUNTS.accountHolder}</strong>
+              </p>
+              <div className="space-y-2">
+                {OFFICIAL_BANK_ACCOUNTS.accounts.map((acc) => (
+                  <div
+                    key={acc.shortName}
+                    className="bg-white border border-emerald-200/80 rounded-lg p-3 space-y-1.5"
+                  >
+                    <p className="text-xs font-bold text-slate-900">{acc.shortName}</p>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600">
+                        Conta: <strong className="font-mono text-slate-900">{acc.accountNumber}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(acc.accountNumber, `ck-acc-${acc.shortName}`)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
+                      >
+                        {copiedKey === `ck-acc-${acc.shortName}` ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copiar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600 truncate">
+                        IBAN: <strong className="font-mono text-slate-900">{acc.iban}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(acc.iban, `ck-iban-${acc.shortName}`)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer shrink-0"
+                      >
+                        {copiedKey === `ck-iban-${acc.shortName}` ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copiar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-slate-600">
+                  WhatsApp oficial para suporte:
+                </span>
+                <a
+                  href={`https://wa.me/${OFFICIAL_PLATFORM_PHONE_RAW}?text=${whatsappReceiptText}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:underline"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>{OFFICIAL_PLATFORM_PHONE}</span>
+                </a>
+              </div>
+            </div>
+          )}
+
+          {!isWalletSelected && currentUser && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
+              <ReceiptProofUploader
+                ownerId={currentUser.id}
+                proofUrl={proofUrl}
+                proofFileName={proofFileName}
+                onChange={({ proofUrl: nextUrl, proofFileName: nextName }) => {
+                  setProofUrl(nextUrl);
+                  setProofFileName(nextName);
+                  setError('');
+                }}
+                label="Comprovativo de Transferência Bancária (Obrigatório)"
+                helperText="O comprovativo é enviado diretamente para análise do Administrador Principal. O produto só fica disponível após pagamento e aprovação."
               />
             </div>
+          )}
 
-            <p className="text-xs text-slate-500">
-              Nota: Na 1.ª fase os pagamentos são registados com referência para acompanhamento administrativo. Integrações automáticas e Multicaixa Express serão ativadas na 2.ª fase.
-            </p>
+          <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+            <strong>Liberação após aprovação:</strong> Qualquer vídeo-aula, curso ou livro comprado na plataforma só é disponibilizado na sua conta após a validação do pagamento e aprovação pelo <strong>Administrador Principal</strong>.
           </div>
 
           {error && (
@@ -251,11 +380,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || (isWalletSelected && !canPayWithWallet)}
               className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[40px] text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>{submitting ? 'A registar...' : 'Confirmar Compra'}</span>
+              <span>
+                {submitting
+                  ? 'A submeter...'
+                  : isWalletSelected
+                  ? 'Pagar com Saldo e Submeter'
+                  : 'Submeter Pagamento para Aprovação'}
+              </span>
             </button>
           </div>
         </form>

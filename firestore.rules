@@ -28,7 +28,10 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
     }
 
     function isOwner(userId) {
@@ -92,11 +95,12 @@ service cloud.firestore {
           'termsAccepted', 'termsAcceptedAt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'name', 'email', 'phone', 'secondPassword', 'role', 'status',
+          'id', 'name', 'username', 'email', 'phone', 'secondPassword', 'role', 'status',
           'suspensionReason', 'bio', 'termsAccepted', 'termsAcceptedAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && (!('username' in data) || (data.username is string && data.username.size() >= 2 && data.username.size() <= 60))
         && data.email is string && data.email.size() <= 160
         && data.phone is string && data.phone.size() <= 40
         && (data.email.size() >= 3 || data.phone.size() >= 6)
@@ -113,9 +117,10 @@ service cloud.firestore {
 
     function isValidPublicProfile(data) {
       return data.keys().hasAll(['id', 'name', 'role', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'name', 'role', 'status', 'bio', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'username', 'role', 'status', 'bio', 'createdAt'])
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && (!('username' in data) || (data.username is string && data.username.size() >= 2 && data.username.size() <= 60))
         && data.role in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
         && data.status in ['active', 'suspended']
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 600))
@@ -181,7 +186,9 @@ service cloud.firestore {
           'id', 'buyerId', 'buyerName', 'sellerId', 'sellerName',
           'itemType', 'itemId', 'itemTitle', 'grossAmountKz',
           'platformCommissionKz', 'sellerNetKz', 'paymentMethod',
-          'paymentReference', 'status', 'createdAt'
+          'paymentReference', 'proofUrl', 'proofFileName',
+          'reviewedByName', 'reviewedAt', 'rejectionReason',
+          'status', 'createdAt'
         ])
         && isValidId(data.id)
         && isValidId(data.buyerId)
@@ -198,7 +205,12 @@ service cloud.firestore {
         && (data.grossAmountKz == 0 || (data.platformCommissionKz >= (data.grossAmountKz * 0.19) && data.platformCommissionKz <= (data.grossAmountKz * 0.21)))
         && data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 120
         && data.paymentReference is string && data.paymentReference.size() >= 2 && data.paymentReference.size() <= 80
-        && data.status in ['confirmed', 'pending_verification']
+        && (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 500))
+        && (!('proofFileName' in data) || (data.proofFileName is string && data.proofFileName.size() <= 200))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && data.status in ['confirmed', 'pending_verification', 'rejected']
         && data.createdAt is timestamp;
     }
 
@@ -315,6 +327,117 @@ service cloud.firestore {
         && data.destination is string && data.destination.size() >= 4 && data.destination.size() <= 160
         && data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 80
         && data.status == 'confirmed'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDeposit(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'userRole', 'amountKz',
+          'balanceBeforeKz', 'balanceAfterKz', 'method',
+          'reference', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userRole', 'amountKz',
+          'balanceBeforeKz', 'balanceAfterKz', 'method',
+          'reference', 'proofUrl', 'proofFileName', 'notes',
+          'reviewedByName', 'reviewedAt', 'rejectionReason',
+          'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 120
+        && data.userRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.amountKz is number && data.amountKz >= 100 && data.amountKz <= 100000000
+        && data.balanceBeforeKz is number && data.balanceBeforeKz >= 0
+        && data.balanceAfterKz is number && (data.balanceBeforeKz + data.amountKz) == data.balanceAfterKz
+        && data.method in ['Multicaixa Express', 'Transferência Bancária IBAN', 'Depósito Presencial / Comprovativo']
+        && data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 80
+        && (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 500))
+        && (!('proofFileName' in data) || (data.proofFileName is string && data.proofFileName.size() <= 200))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && data.status in ['pending_approval', 'confirmed', 'rejected']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExtraYield(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'userRole', 'planId', 'planName', 'termDays',
+          'principalKz', 'bonusKz', 'totalReturnKz', 'fundingMethod', 'reference',
+          'status', 'maturityAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userRole', 'planId', 'planName', 'termDays',
+          'principalKz', 'bonusKz', 'totalReturnKz', 'fundingMethod', 'reference',
+          'proofUrl', 'proofFileName', 'notes',
+          'reviewedByName', 'reviewedAt', 'approvedAt', 'rejectionReason', 'adminNotes',
+          'status', 'maturityAt', 'createdAt', 'creditedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 120
+        && data.userRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.planId in ['plano_15d', 'plano_30d', 'plano_90d', 'plano_180d']
+        && data.planName is string && data.planName.size() >= 3 && data.planName.size() <= 120
+        && data.termDays in [15, 30, 90, 180]
+        && data.principalKz is number && data.principalKz >= 2000 && data.principalKz <= 100000000
+        && data.bonusKz is number && data.bonusKz > 0
+        && data.totalReturnKz is number && (data.principalKz + data.bonusKz) == data.totalReturnKz
+        && (
+          (data.planId == 'plano_15d' && data.termDays == 15 && data.bonusKz >= (data.principalKz * 0.24) && data.bonusKz <= (data.principalKz * 0.26))
+          || (data.planId == 'plano_30d' && data.termDays == 30 && data.bonusKz >= (data.principalKz * 0.49) && data.bonusKz <= (data.principalKz * 0.51))
+          || (data.planId == 'plano_90d' && data.termDays == 90 && data.bonusKz >= (data.principalKz * 1.49) && data.bonusKz <= (data.principalKz * 1.51))
+          || (data.planId == 'plano_180d' && data.termDays == 180 && data.bonusKz >= (data.principalKz * 2.99) && data.bonusKz <= (data.principalKz * 3.01))
+        )
+        && data.fundingMethod in ['Saldo da Carteira KLASSORA', 'Multicaixa Express', 'Transferência Bancária IBAN']
+        && data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 80
+        && (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 500))
+        && (!('proofFileName' in data) || (data.proofFileName is string && data.proofFileName.size() <= 200))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && (!('approvedAt' in data) || data.approvedAt is timestamp)
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 400))
+        && data.status in ['pending_approval', 'active', 'paused', 'matured', 'rejected', 'cancelled']
+        && data.maturityAt is timestamp
+        && data.createdAt is timestamp
+        && (!('creditedAt' in data) || data.creditedAt is timestamp);
+    }
+
+    function isValidTransferProof(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'userRole', 'category', 'amountKz',
+          'method', 'reference', 'proofUrl', 'proofFileName', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userRole', 'category', 'amountKz',
+          'method', 'reference', 'proofUrl', 'proofFileName', 'notes',
+          'reviewedByName', 'reviewedAt', 'rejectionReason',
+          'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 120
+        && data.userRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.category in [
+          'Depósito / Transferência Geral',
+          'Pagamento de Produto',
+          'Rendimento Extra',
+          'Repasse / Transferência Administrativa'
+        ]
+        && data.amountKz is number && data.amountKz >= 100 && data.amountKz <= 100000000
+        && data.method in ['Transferência Bancária IBAN', 'Multicaixa Express', 'Depósito Presencial / Comprovativo']
+        && data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 80
+        && data.proofUrl is string && data.proofUrl.size() >= 5 && data.proofUrl.size() <= 500
+        && data.proofFileName is string && data.proofFileName.size() >= 1 && data.proofFileName.size() <= 200
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && data.status in ['pending_approval', 'approved', 'rejected']
         && data.createdAt is timestamp;
     }
 
@@ -436,7 +559,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'isNeutralized', 'neutralizedReason', 'neutralizedById',
           'neutralizedByName', 'neutralizedAt', 'reactivatedByName',
-          'reactivatedAt', 'updatedAt'
+          'reactivatedAt', 'extraYieldsEnabled', 'extraYieldsPausedReason', 'updatedAt'
         ])
         && data.id == 'global'
         && data.isNeutralized is bool
@@ -446,7 +569,36 @@ service cloud.firestore {
         && (!('neutralizedAt' in data) || data.neutralizedAt is timestamp)
         && (!('reactivatedByName' in data) || (data.reactivatedByName is string && data.reactivatedByName.size() <= 120))
         && (!('reactivatedAt' in data) || data.reactivatedAt is timestamp)
+        && (!('extraYieldsEnabled' in data) || data.extraYieldsEnabled is bool)
+        && (!('extraYieldsPausedReason' in data) || (data.extraYieldsPausedReason is string && data.extraYieldsPausedReason.size() <= 400))
         && data.updatedAt is timestamp;
+    }
+
+    function isValidCourseMedia(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'kind', 'fileName', 'contentType',
+          'chunkCount', 'totalBytes', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'kind', 'fileName', 'contentType',
+          'chunkCount', 'totalBytes', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.kind in ['video', 'material', 'receipt']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.contentType is string && data.contentType.size() >= 3 && data.contentType.size() <= 120
+        && data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 60
+        && data.totalBytes is number && data.totalBytes >= 1 && data.totalBytes <= 20000000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCourseMediaChunk(data) {
+      return data.keys().hasAll(['id', 'index', 'data'])
+        && data.keys().hasOnly(['id', 'index', 'data'])
+        && isValidId(data.id)
+        && data.index is number && data.index >= 0 && data.index <= 59
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 700000;
     }
 
     // -------------------------------------------------------------------------
@@ -484,7 +636,7 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().role == existing().role
             && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'bio', 'secondPassword', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'phone', 'bio', 'secondPassword', 'updatedAt'])
           )
           || (
             isOwner(userId)
@@ -522,7 +674,7 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().role == existing().role
             && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'bio'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'bio'])
           )
           || (
             isOwner(userId)
@@ -592,7 +744,8 @@ service cloud.firestore {
         && isValidBook(incoming())
         && incoming().id == bookId
         && (incoming().sellerId == request.auth.uid || isMainAdmin())
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (incoming().status == 'pending_approval' || isMainAdmin());
       allow update: if isVerifiedUser()
         && isActiveAccount()
         && isValidId(bookId)
@@ -601,8 +754,12 @@ service cloud.firestore {
         && incoming().sellerId == existing().sellerId
         && incoming().createdAt == existing().createdAt
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'status']))
-          || (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'status']))
+          (isMainAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'status']))
+          || (
+            existing().sellerId == request.auth.uid
+            && incoming().status in ['pending_approval', 'archived']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'status'])
+          )
         );
       allow delete: if isVerifiedUser()
         && isValidId(bookId)
@@ -626,6 +783,10 @@ service cloud.firestore {
         && isValidOrder(incoming())
         && incoming().id == orderId
         && incoming().buyerId == request.auth.uid
+        && incoming().status == 'pending_verification'
+        && !('reviewedByName' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('rejectionReason' in incoming())
         && incoming().createdAt == request.time
         && (
           (
@@ -641,7 +802,23 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/books/$(incoming().itemId)).data.priceKz == incoming().grossAmountKz
           )
         );
-      allow update: if false;
+      allow update: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && existing().status == 'pending_verification'
+        && incoming().status in ['confirmed', 'rejected']
+        && incoming().id == existing().id
+        && incoming().buyerId == existing().buyerId
+        && incoming().sellerId == existing().sellerId
+        && incoming().itemType == existing().itemType
+        && incoming().itemId == existing().itemId
+        && incoming().grossAmountKz == existing().grossAmountKz
+        && incoming().platformCommissionKz == existing().platformCommissionKz
+        && incoming().sellerNetKz == existing().sellerNetKz
+        && incoming().createdAt == existing().createdAt
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByName', 'reviewedAt', 'rejectionReason']);
       allow delete: if false;
     }
 
@@ -657,14 +834,14 @@ service cloud.firestore {
         || isAdmin()
       );
       allow create: if isVerifiedUser()
-        && isActiveAccount()
+        && isMainAdmin()
         && isValidId(enrollmentId)
         && isValidEnrollment(incoming())
         && incoming().id == enrollmentId
-        && incoming().studentId == request.auth.uid
         && incoming().enrolledAt == request.time
         && incoming().lastAccessedAt == request.time
-        && exists(/databases/$(database)/documents/courses/$(incoming().courseId));
+        && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+        && exists(/databases/$(database)/documents/users/$(incoming().studentId));
       allow update: if isVerifiedUser()
         && isActiveAccount()
         && isValidId(enrollmentId)
@@ -776,6 +953,131 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/users/$(request.auth.uid));
       allow update: if false;
+      allow delete: if false;
+    }
+
+    match /deposits/{depositId} {
+      allow get: if isValidId(depositId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(depositId)
+        && isValidDeposit(incoming())
+        && incoming().id == depositId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending_approval'
+        && !('reviewedByName' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('rejectionReason' in incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(depositId)
+        && isValidDeposit(incoming())
+        && existing().status == 'pending_approval'
+        && incoming().status in ['confirmed', 'rejected']
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().amountKz == existing().amountKz
+        && incoming().createdAt == existing().createdAt
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'balanceBeforeKz', 'balanceAfterKz', 'reviewedByName', 'reviewedAt', 'rejectionReason']);
+      allow delete: if false;
+    }
+
+    match /extraYields/{yieldId} {
+      allow get: if isValidId(yieldId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(yieldId)
+        && isValidExtraYield(incoming())
+        && incoming().id == yieldId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending_approval'
+        && !('creditedAt' in incoming())
+        && !('approvedAt' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('reviewedByName' in incoming())
+        && !('rejectionReason' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().maturityAt > request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(yieldId)
+        && isValidExtraYield(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().principalKz == existing().principalKz
+        && incoming().bonusKz == existing().bonusKz
+        && incoming().totalReturnKz == existing().totalReturnKz
+        && incoming().termDays == existing().termDays
+        && incoming().planId == existing().planId
+        && incoming().fundingMethod == existing().fundingMethod
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            isMainAdmin()
+            && incoming().status in ['active', 'paused', 'matured', 'rejected', 'cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'maturityAt', 'approvedAt', 'reviewedByName',
+              'reviewedAt', 'rejectionReason', 'adminNotes', 'creditedAt'
+            ])
+          )
+          || (
+            isActiveAccount()
+            && existing().userId == request.auth.uid
+            && existing().status == 'active'
+            && incoming().status == 'matured'
+            && incoming().maturityAt == existing().maturityAt
+            && request.time >= existing().maturityAt
+            && incoming().creditedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'creditedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /transferProofs/{proofId} {
+      allow get: if isValidId(proofId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isMainAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid || isMainAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(proofId)
+        && isValidTransferProof(incoming())
+        && incoming().id == proofId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'pending_approval'
+        && !('reviewedByName' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('rejectionReason' in incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidId(proofId)
+        && isValidTransferProof(incoming())
+        && existing().status == 'pending_approval'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().amountKz == existing().amountKz
+        && incoming().createdAt == existing().createdAt
+        && incoming().reviewedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByName', 'reviewedAt', 'rejectionReason']);
       allow delete: if false;
     }
 
@@ -927,9 +1229,52 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'isNeutralized', 'neutralizedReason', 'neutralizedById',
           'neutralizedByName', 'neutralizedAt', 'reactivatedByName',
-          'reactivatedAt', 'updatedAt'
+          'reactivatedAt', 'extraYieldsEnabled', 'extraYieldsPausedReason', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    match /courseMedia/{mediaId} {
+      allow get: if isValidId(mediaId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(mediaId)
+        && isValidCourseMedia(incoming())
+        && incoming().id == mediaId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(mediaId)
+        && (isMainAdmin() || (isActiveAccount() && existing().ownerId == request.auth.uid));
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(mediaId)
+          && isValidId(chunkId)
+          && isSignedIn()
+          && exists(/databases/$(database)/documents/courseMedia/$(mediaId));
+        allow list: if isValidId(mediaId) && isSignedIn();
+        allow create: if isVerifiedUser()
+          && isActiveAccount()
+          && isValidId(mediaId)
+          && isValidId(chunkId)
+          && isValidCourseMediaChunk(incoming())
+          && incoming().id == chunkId
+          && exists(/databases/$(database)/documents/courseMedia/$(mediaId))
+          && get(/databases/$(database)/documents/courseMedia/$(mediaId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(mediaId)
+          && isValidId(chunkId)
+          && (
+            isMainAdmin() || (
+              isActiveAccount()
+              && exists(/databases/$(database)/documents/courseMedia/$(mediaId))
+              && get(/databases/$(database)/documents/courseMedia/$(mediaId)).data.ownerId == request.auth.uid
+            )
+          );
+      }
     }
   }
 }
