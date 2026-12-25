@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { BookOpen, CheckCircle2, MessageSquare, Search, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, BookOpen, CheckCircle2, MessageSquare, Search, X } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import { BOOK_CATEGORIES } from '../data/seedData';
 import { Book } from '../types';
@@ -8,12 +8,16 @@ import { SmartImage } from './SmartImage';
 import { CheckoutModal } from './CheckoutModal';
 
 interface BookMarketplaceProps {
+  onBack?: () => void;
+  backLabel?: string;
   onRequireAuth: () => void;
   onOpenSellBook: () => void;
   onOpenMessages: (recipientId: string, subject: string) => void;
 }
 
 export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
+  onBack,
+  backLabel = 'Voltar à página anterior',
   onRequireAuth,
   onOpenSellBook,
   onOpenMessages,
@@ -24,6 +28,17 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
   const [checkoutBook, setCheckoutBook] = useState<Book | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedBook || checkoutBook) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedBook(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedBook, checkoutBook]);
 
   const publishedBooks = state.books.filter((b) => b.status === 'published');
   const categories = ['Todos', ...BOOK_CATEGORIES];
@@ -40,7 +55,17 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
   });
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6 sm:space-y-8">
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 px-3 py-2 -ml-3 text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>{backLabel}</span>
+        </button>
+      )}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="space-y-1.5">
           <p className="text-xs font-medium text-[#0F766E]">Comércio de Livros</p>
@@ -162,21 +187,37 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
+          onClick={() => setSelectedBook(null)}
         >
-          <div className="bg-white w-full max-w-2xl rounded-xl border border-slate-200 shadow-xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-              <span className="text-sm font-semibold text-slate-900">Detalhes do Livro</span>
+          <div
+            className="bg-white w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-slate-200 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedBook(null)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Voltar</span>
+                </button>
+                <span className="text-sm font-semibold text-slate-900 truncate">
+                  Detalhes do Livro
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setSelectedBook(null)}
                 aria-label="Fechar"
-                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 shrink-0 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 grid grid-cols-1 sm:grid-cols-12 gap-6">
+            <div className="p-6 overflow-y-auto grid grid-cols-1 sm:grid-cols-12 gap-6">
               <div className="sm:col-span-5 aspect-[3/4] rounded-lg overflow-hidden bg-slate-100">
                 <SmartImage
                   src={selectedBook.imageUrl}

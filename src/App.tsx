@@ -31,6 +31,7 @@ const AppShell: React.FC = () => {
     logout,
   } = usePlatform();
   const [route, setRoute] = useState<AppRoute>('home');
+  const [routeHistory, setRouteHistory] = useState<AppRoute[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string>('');
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [authRole, setAuthRole] = useState<'student' | 'instructor' | 'seller'>('student');
@@ -112,8 +113,39 @@ const AppShell: React.FC = () => {
     if (options?.authRole) setAuthRole(options.authRole);
     if (options?.dashboardMode) setDashboardMode(options.dashboardMode);
     setInstructorInitialTab(options?.instructorTab);
+    if (nextRoute !== route) {
+      setRouteHistory((prev) => [...prev.slice(-19), route]);
+    }
     setRoute(nextRoute);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const goBack = (fallbackRoute: AppRoute = 'home') => {
+    if (routeHistory.length > 0) {
+      const prevRoute = routeHistory[routeHistory.length - 1];
+      setRouteHistory((prev) => prev.slice(0, -1));
+      setRoute(prevRoute);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setRoute(fallbackRoute);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const getPreviousRouteLabel = (fallbackLabel: string): string => {
+    if (routeHistory.length === 0) return fallbackLabel;
+    const prevRoute = routeHistory[routeHistory.length - 1];
+    const labels: Record<AppRoute, string> = {
+      home: 'Voltar à página inicial',
+      courses: 'Voltar ao catálogo de cursos',
+      course_detail: 'Voltar ao curso',
+      books: 'Voltar à livraria',
+      dashboard: 'Voltar ao meu painel',
+      messages: 'Voltar às mensagens',
+      contacts: 'Voltar aos contactos',
+      auth: 'Voltar',
+    };
+    return labels[prevRoute] || fallbackLabel;
   };
 
   const openMessages = (recipientId: string, subject: string) => {
@@ -359,6 +391,8 @@ const AppShell: React.FC = () => {
 
             {route === 'books' && (
               <BookMarketplace
+                onBack={() => goBack('home')}
+                backLabel={getPreviousRouteLabel('Voltar à página inicial')}
                 onRequireAuth={() => navigate('auth', { authTab: 'login' })}
                 onOpenSellBook={() => {
                   if (!currentUser) {
