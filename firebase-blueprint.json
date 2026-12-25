@@ -88,7 +88,7 @@
         "buyerName": { "type": "string", "maxLength": 120 },
         "sellerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "sellerName": { "type": "string", "maxLength": 120 },
-        "itemType": { "type": "string", "enum": ["course", "book"] },
+        "itemType": { "type": "string", "enum": ["course", "book", "virtual_room", "virtual_room_fee", "virtual_room_class_fee"] },
         "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "itemTitle": { "type": "string", "maxLength": 200 },
         "grossAmountKz": { "type": "number" },
@@ -402,6 +402,8 @@
         "reactivatedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
         "extraYieldsEnabled": { "type": "boolean" },
         "extraYieldsPausedReason": { "type": "string", "maxLength": 400 },
+        "virtualRoomPackageFeeKz": { "type": "number" },
+        "virtualRoomClassFeeKz": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["id", "isNeutralized", "updatedAt"]
@@ -432,6 +434,144 @@
         "data": { "type": "string", "minLength": 1, "maxLength": 700000 }
       },
       "required": ["id", "index", "data"]
+    },
+    "VirtualRoom": {
+      "title": "VirtualRoom",
+      "description": "Sala virtual paga (pacote avançado) com áudio, vídeo e chat único em tempo real entre alunos e formador.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "priceKz": { "type": "number" },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "scheduleLabel": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "instructorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instructorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "instructorPaid": { "type": "boolean" },
+        "instructorPaidAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "packageFeeKz": { "type": "number" },
+        "perClassFeeKz": { "type": "number" },
+        "paidClassCredits": { "type": "number" },
+        "classesConducted": { "type": "number" },
+        "isLive": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_approval", "published", "archived", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "title", "category", "description", "priceKz", "scheduleLabel", "instructorId", "instructorName", "isLive", "status", "createdAt", "updatedAt"]
+    },
+    "VirtualRoomAccess": {
+      "title": "VirtualRoomAccess",
+      "description": "Acesso aprovado pelo Administrador Principal para um aluno entrar numa sala virtual paga.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "instructorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "roomId", "studentId", "studentName", "instructorId", "grantedAt"]
+    },
+    "VirtualRoomMessage": {
+      "title": "VirtualRoomMessage",
+      "description": "Mensagem do chat único em tempo real dentro de uma sala virtual paga.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "isInstructorBroadcast": { "type": "boolean" },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToSender": { "type": "string", "maxLength": 120 },
+        "replyToPreview": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "roomId", "senderId", "senderName", "senderRole", "isInstructorBroadcast", "body", "createdAt"]
+    },
+    "VirtualRoomParticipant": {
+      "title": "VirtualRoomParticipant",
+      "description": "Presença em tempo real e estado de áudio/vídeo de um participante na sala virtual.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "userRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "isHost": { "type": "boolean" },
+        "audioEnabled": { "type": "boolean" },
+        "videoEnabled": { "type": "boolean" },
+        "handRaised": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "lastSeenAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "roomId", "userName", "userRole", "isHost", "audioEnabled", "videoEnabled", "handRaised", "joinedAt", "lastSeenAt"]
+    },
+    "VirtualRoomSignal": {
+      "title": "VirtualRoomSignal",
+      "description": "Sinalização WebRTC (SDP offer/answer e ICE candidates) entre participantes da sala virtual.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["offer", "answer", "ice"] },
+        "payload": { "type": "string", "minLength": 2, "maxLength": 15000 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "roomId", "fromId", "toId", "type", "payload", "createdAt"]
+    },
+    "VirtualRoomMaterial": {
+      "title": "VirtualRoomMaterial",
+      "description": "Material de apoio (livros, PDFs, esquemas, imagens, slides ou apontamentos) publicado pelo formador dentro de uma sala virtual paga.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploaderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploaderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["book", "diagram", "image", "slides", "notes"] },
+        "description": { "type": "string", "maxLength": 800 },
+        "fileUrl": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "contentType": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "roomId", "uploaderId", "uploaderName", "title", "category", "fileUrl", "fileName", "contentType", "sizeBytes", "createdAt"]
+    },
+    "CourseQuestion": {
+      "title": "CourseQuestion",
+      "description": "Dúvida ou resposta de acompanhamento direto entre aluno inscrito e formador dentro de um curso.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instructorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentThreadId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enrollmentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["student", "instructor", "seller", "aux_admin", "main_admin"] },
+        "isInstructorReply": { "type": "boolean" },
+        "lessonId": { "type": "string", "maxLength": 128 },
+        "lessonTitle": { "type": "string", "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToSender": { "type": "string", "maxLength": 120 },
+        "replyToPreview": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "courseId", "instructorId", "studentThreadId", "senderId", "senderName", "senderRole", "isInstructorReply", "body", "createdAt"]
     }
   },
   "firestore": {
@@ -518,6 +658,34 @@
     "/courseMedia/{mediaId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/CourseMediaChunk" },
       "description": "Blocos ordenados de vídeo ou material vinculados ao respetivo CourseMedia."
+    },
+    "/virtualRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/VirtualRoom" },
+      "description": "Salas virtuais pagas (pacotes avançados) com áudio, vídeo e chat único."
+    },
+    "/virtualRoomAccess/{accessId}": {
+      "schema": { "$ref": "#/entities/VirtualRoomAccess" },
+      "description": "Permissões de entrada aprovadas pelo Administrador Principal para alunos em salas virtuais pagas."
+    },
+    "/virtualRooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/VirtualRoomMessage" },
+      "description": "Mensagens em tempo real do chat único partilhado da sala virtual."
+    },
+    "/virtualRooms/{roomId}/participants/{participantId}": {
+      "schema": { "$ref": "#/entities/VirtualRoomParticipant" },
+      "description": "Presença em tempo real e estado de microfone/câmara dos participantes na sala."
+    },
+    "/virtualRooms/{roomId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/VirtualRoomSignal" },
+      "description": "Sinalização WebRTC (offer, answer, ICE) para ligações de áudio e vídeo ao vivo."
+    },
+    "/virtualRooms/{roomId}/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/VirtualRoomMaterial" },
+      "description": "Materiais de apoio (livros, esquemas, imagens, slides e apontamentos) partilhados pelo formador na sala virtual."
+    },
+    "/courses/{courseId}/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/CourseQuestion" },
+      "description": "Acompanhamento direto e dúvidas entre alunos inscritos e o formador do curso."
     }
   }
 }

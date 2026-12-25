@@ -1,6 +1,8 @@
 import { ExtraYieldPlanId, PlatformState } from '../types';
 
 export const WITHDRAWAL_ADMIN_FEE_RATE = 0.2;
+export const DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ = 5000;
+export const DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ = 2000;
 
 export interface ExtraYieldPlan {
   id: ExtraYieldPlanId;
@@ -615,4 +617,6 @@ export const INITIAL_PLATFORM_STATE: PlatformState = {
     },
   ],
   fraudAttempts: [],
+  virtualRooms: [],
+  virtualRoomAccess: [],
 };

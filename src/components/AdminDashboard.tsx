@@ -23,6 +23,7 @@ import {
   Pause,
   Play,
   Power,
+  Radio,
   Receipt,
   RefreshCw,
   Share2,
@@ -39,6 +40,8 @@ import {
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import {
+  DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ,
+  DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ,
   OFFICIAL_BANK_ACCOUNTS,
   OFFICIAL_PLATFORM_PHONE,
   OFFICIAL_PLATFORM_PHONE_RAW,
@@ -60,11 +63,15 @@ import { WalletPhase2Card } from './WalletPhase2Card';
 
 interface AdminDashboardProps {
   onOpenCourse: (courseId: string) => void;
+  onOpenVirtualRoom?: (roomId: string) => void;
 }
 
 const OFFICIAL_SHARED_URL = 'https://klassora.vercel.app';
 
-export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) => {
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  onOpenCourse,
+  onOpenVirtualRoom,
+}) => {
   const {
     state,
     currentUser,
@@ -77,6 +84,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
     deleteCourse,
     setBookStatus,
     deleteBook,
+    setVirtualRoomStatus,
+    updateVirtualRoomFees,
+    deleteVirtualRoom,
     getCreatorFinancials,
     recordPayout,
     approveOrder,
@@ -110,6 +120,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
     | 'fraud'
     | 'courses'
     | 'books'
+    | 'virtual_rooms'
     | 'finance'
     | 'withdrawal_fees'
     | 'certificates'
@@ -165,6 +176,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
     'Irregularidade detetada — plataforma temporariamente neutralizada para verificação administrativa.'
   );
   const [neutralizeBusy, setNeutralizeBusy] = useState(false);
+
+  // Virtual room fee settings state (Principal Admin)
+  const [vrPkgFeeDraft, setVrPkgFeeDraft] = useState('');
+  const [vrClassFeeDraft, setVrClassFeeDraft] = useState('');
+  const [vrFeeSaving, setVrFeeSaving] = useState(false);
 
   // Discipline form state (include dual-role users who created courses)
   const instructors = state.users.filter(
@@ -335,6 +351,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
   const openComplaintsCount = state.complaints.filter((c) => c.status !== 'resolved').length;
   const pendingCoursesCount = state.courses.filter((c) => c.status === 'pending_approval').length;
   const pendingBooksCount = state.books.filter((b) => b.status === 'pending_approval').length;
+  const pendingVirtualRoomsCount = state.virtualRooms.filter(
+    (r) => r.status === 'pending_approval'
+  ).length;
   const pendingFraudCount = state.fraudAttempts.filter((f) => f.status === 'pending_review').length;
 
   const pendingOrdersCount = state.orders.filter(
@@ -745,7 +764,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                 {totalPendingBankProofsCount} comprovativo(s) e pagamento(s) a aguardar a sua análise e aprovação
               </p>
               <p className="text-amber-900">
-                Inclui {pendingOrdersCount} compra(s) de cursos/livros, {pendingDepositsCount} depósito(s),{' '}
+                Inclui {pendingOrdersCount} compra(s) de cursos/livros/salas virtuais, {pendingDepositsCount} depósito(s),{' '}
                 {pendingExtraYieldsCount} rendimento(s) extra(s) e {pendingTransferProofsCount} transferência(s) administrativa(s). Os produtos e créditos só são disponibilizados após a sua aprovação.
               </p>
             </div>
@@ -940,6 +959,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
               id: 'books',
               label: `Livros (${state.books.length}${pendingBooksCount > 0 ? ` · ${pendingBooksCount} pend.` : ''})`,
               icon: BookOpen,
+            },
+            {
+              id: 'virtual_rooms' as const,
+              label: `Salas Virtuais (${state.virtualRooms.length}${pendingVirtualRoomsCount > 0 ? ` · ${pendingVirtualRoomsCount} pend.` : ''})`,
+              icon: Radio,
             },
             { id: 'finance', label: 'Finanças e Pagamentos', icon: DollarSign },
             {
@@ -1458,10 +1482,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
                     kindLabel:
                       o.itemType === 'course'
                         ? 'Compra de Curso / Vídeo-Aulas'
+                        : o.itemType === 'virtual_room'
+                        ? 'Compra de Sala Virtual (Aluno)'
+                        : o.itemType === 'virtual_room_fee'
+                        ? 'Pacote Sala Virtual (Formador)'
+                        : o.itemType === 'virtual_room_class_fee'
+                        ? 'Taxa de Aula Ao Vivo (Formador)'
                         : 'Compra de Livro',
                     userName: o.buyerName,
                     userRoleLabel: buyer ? getRoleLabel(buyer.role) : 'Comprador',
-                    title: `${o.itemTitle} (Criador: ${o.sellerName})`,
+                    title:
+                      o.itemType === 'virtual_room_fee' || o.itemType === 'virtual_room_class_fee'
+                        ? `${o.itemTitle} (Taxa Plataforma 100%)`
+                        : `${o.itemTitle} (Criador: ${o.sellerName})`,
                     method: o.paymentMethod,
                     reference: o.paymentReference,
                     amountKz: o.grossAmountKz,
@@ -2439,6 +2472,288 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onOpenCourse }) 
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* TAB: VIRTUAL ROOMS */}
+      {tab === 'virtual_rooms' && (
+        <div className="space-y-4">
+          {isMainAdmin && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+              <div className="space-y-1 max-w-xl">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Taxas da Sala Virtual para Formadores (100% Plataforma)
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Defina quanto cada formador paga para ativar o pacote de uma nova Sala Virtual e
+                  quanto paga por cada aula dada ao vivo. Além destas taxas, a plataforma retém{' '}
+                  <strong>20% de comissão</strong> em cada aluno inscrito.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-end gap-3 shrink-0">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Pacote da Sala (Kz)
+                  </label>
+                  <input
+                    type="number"
+                    min={500}
+                    value={
+                      vrPkgFeeDraft ||
+                      String(
+                        platformStatus.virtualRoomPackageFeeKz ??
+                          DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ
+                      )
+                    }
+                    onChange={(e) => setVrPkgFeeDraft(e.target.value)}
+                    className="w-32 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Por Aula Ao Vivo (Kz)
+                  </label>
+                  <input
+                    type="number"
+                    min={500}
+                    value={
+                      vrClassFeeDraft ||
+                      String(
+                        platformStatus.virtualRoomClassFeeKz ?? DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ
+                      )
+                    }
+                    onChange={(e) => setVrClassFeeDraft(e.target.value)}
+                    className="w-32 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={vrFeeSaving}
+                  onClick={async () => {
+                    const pkgVal = Number(
+                      vrPkgFeeDraft ||
+                        platformStatus.virtualRoomPackageFeeKz ||
+                        DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ
+                    );
+                    const classVal = Number(
+                      vrClassFeeDraft ||
+                        platformStatus.virtualRoomClassFeeKz ||
+                        DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ
+                    );
+                    setVrFeeSaving(true);
+                    const res = await updateVirtualRoomFees(pkgVal, classVal);
+                    setVrFeeSaving(false);
+                    notify(res.message);
+                    if (res.ok) {
+                      setVrPkgFeeDraft('');
+                      setVrClassFeeDraft('');
+                    }
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  {vrFeeSaving ? 'A guardar...' : 'Guardar Taxas'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Gestão de Salas Virtuais Pagas (Pacote Avançado)
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Acompanhe o pagamento do pacote do formador, créditos de aulas ao vivo, alunos inscritos e comissões da plataforma (20%).
+                </p>
+              </div>
+              {!isMainAdmin && (
+                <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
+                  Modo consulta (aprovação exclusiva do Administrador Principal)
+                </span>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Sala Virtual</th>
+                    <th className="py-3 px-4">Formador</th>
+                    <th className="py-3 px-4">Pacote Formador</th>
+                    <th className="py-3 px-4">Créditos / Dadas</th>
+                    <th className="py-3 px-4">Alunos / Valor</th>
+                    <th className="py-3 px-4">Comissão (20%)</th>
+                    <th className="py-3 px-4">Estado</th>
+                    <th className="py-3 px-4 text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {state.virtualRooms.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
+                        Nenhuma sala virtual submetida até ao momento.
+                      </td>
+                    </tr>
+                  ) : (
+                    state.virtualRooms.map((room) => {
+                      const enrolledCount = state.virtualRoomAccess.filter(
+                        (a) => a.roomId === room.id
+                      ).length;
+                      const roomCommissionKz = state.orders
+                        .filter(
+                          (o) =>
+                            o.itemType === 'virtual_room' &&
+                            o.itemId === room.id &&
+                            o.status === 'confirmed'
+                        )
+                        .reduce((acc, o) => acc + o.platformCommissionKz, 0);
+                      const isInstructorPaid = room.instructorPaid !== false;
+
+                      return (
+                        <tr key={room.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-slate-900">{room.title}</span>
+                              {room.isLive && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-pulse" />
+                                  AO VIVO
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-500">
+                              {room.category} · {room.scheduleLabel}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700">
+                            {room.instructorName}
+                          </td>
+                          <td className="py-3 px-4 text-xs">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                                isInstructorPaid
+                                  ? 'bg-emerald-50 text-[#0F766E] border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {isInstructorPaid ? 'Pago' : 'Pendente'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700 tabular-nums">
+                            <strong>{room.paidClassCredits ?? 0}</strong> /{' '}
+                            {room.classesConducted ?? 0}
+                          </td>
+                          <td className="py-3 px-4 text-xs tabular-nums">
+                            <span className="font-bold text-[#0F766E]">
+                              {formatKz(room.priceKz)}
+                            </span>
+                            <span className="block text-[11px] text-slate-500">
+                              {enrolledCount} aluno(s)
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-xs font-semibold text-slate-900 tabular-nums">
+                            {formatKz(roomCommissionKz)}
+                          </td>
+                          <td className="py-3 px-4 text-xs">
+                            {room.status === 'published' ? (
+                              <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-[#0F766E] border border-emerald-200">
+                                Publicada
+                              </span>
+                          ) : room.status === 'pending_approval' ? (
+                            <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                              Pendente
+                            </span>
+                          ) : room.status === 'rejected' ? (
+                            <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200">
+                              Rejeitada
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                              Arquivada
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                            {onOpenVirtualRoom && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenVirtualRoom(room.id)}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                              >
+                                Entrar na Sala
+                              </button>
+                            )}
+                            {isMainAdmin && room.status !== 'published' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setVirtualRoomStatus(room.id, 'published');
+                                  notify(res.message);
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                              >
+                                Aprovar e Publicar
+                              </button>
+                            )}
+                            {isMainAdmin && room.status === 'pending_approval' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setVirtualRoomStatus(room.id, 'rejected');
+                                  notify(res.message);
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer"
+                              >
+                                Rejeitar
+                              </button>
+                            )}
+                            {isMainAdmin && room.status === 'published' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setVirtualRoomStatus(room.id, 'archived');
+                                  notify(res.message);
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                              >
+                                Arquivar
+                              </button>
+                            )}
+                            {isMainAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const runDeleteRoom = async () => {
+                                    const res = await deleteVirtualRoom(room.id);
+                                    notify(res.message);
+                                  };
+                                  if (currentUser.secondPassword) {
+                                    void requirePinConfirmation(
+                                      'Remover Sala Virtual',
+                                      `Remover permanentemente a sala virtual "${room.title}".`,
+                                      runDeleteRoom
+                                    );
+                                  } else {
+                                    void runDeleteRoom();
+                                  }
+                                }}
+                                aria-label="Remover sala virtual"
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
         </div>
       )}
 

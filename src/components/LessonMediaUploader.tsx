@@ -4,6 +4,7 @@ import {
   Camera,
   CheckCircle2,
   FileText,
+  Layers,
   Monitor,
   Paperclip,
   Square,
@@ -14,9 +15,13 @@ import {
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import {
+  computeVideoSplitPlan,
+  formatBytesReadable,
+  formatSecondsMmSs,
   resolvePlatformMediaBlob,
   UploadCancelHandle,
   uploadPlatformMedia,
+  VideoSplitPart,
 } from '../utils/mediaStorage';
 
 interface LessonMediaUploaderProps {
@@ -35,7 +40,12 @@ interface LessonMediaUploaderProps {
     materialSummary?: string;
     durationMinutes?: number;
   }) => void;
+  onSplitPlanChange?: (parts: VideoSplitPart[]) => void;
   onUploadingStateChange?: (busy: boolean) => void;
+}
+
+function nowTimeLabel(): string {
+  return new Date().toLocaleTimeString('pt-AO', { hour: '2-digit', minute: '2-digit' });
 }
 
 export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
@@ -46,6 +56,7 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
   materialFileName,
   materialSummary,
   onChange,
+  onSplitPlanChange,
   onUploadingStateChange,
 }) => {
   const { currentUser } = usePlatform();
@@ -58,8 +69,18 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
   const [resolvedCloudPreviewUrl, setResolvedCloudPreviewUrl] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  // Confirmation & Auto-Split metadata
+  const [videoUploadedAt, setVideoUploadedAt] = useState<string | null>(null);
+  const [videoSizeBytes, setVideoSizeBytes] = useState<number>(0);
+  const [detectedDurationSec, setDetectedDurationSec] = useState<number>(0);
+  const [splitParts, setSplitParts] = useState<VideoSplitPart[]>([]);
+  const [materialUploadedAt, setMaterialUploadedAt] = useState<string | null>(null);
+  const [materialSizeBytes, setMaterialSizeBytes] = useState<number>(0);
+
   // In-browser recording state
+  const [isCameraPreviewing, setIsCameraPreviewing] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [recordingMode, setRecordingMode] = useState<'camera' | 'screen'>('camera');
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordedPreviewUrl, setRecordedPreviewUrl] = useState<string | null>(null);
@@ -70,6 +91,40 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+  const localPreviewUrlRef = useRef<string | null>(null);
+  const recordedPreviewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    localPreviewUrlRef.current = localPreviewUrl;
+  }, [localPreviewUrl]);
+
+  useEffect(() => {
+    recordedPreviewUrlRef.current = recordedPreviewUrl;
+  }, [recordedPreviewUrl]);
+
+  // Ensure live camera/screen MediaStream is always attached and playing once <video> mounts
+  const attachLiveStream = (el: HTMLVideoElement | null) => {
+    liveVideoRef.current = el;
+    const stream = mediaStreamRef.current;
+    if (!el || !stream) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    el.muted = true;
+    el.playsInline = true;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Alguns navegadores podem exigir interação extra antes do play
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (isCameraPreviewing || isRecording) {
+      attachLiveStream(liveVideoRef.current);
+    }
+  }, [isCameraPreviewing, isRecording]);
 
   useEffect(() => {
     onUploadingStateChange?.(videoProgress !== null || materialProgress !== null);
@@ -117,22 +172,53 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
       materialCancelRef.current?.cancel();
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
       }
-      if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-      if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
+      if (localPreviewUrlRef.current) URL.revokeObjectURL(localPreviewUrlRef.current);
+      if (recordedPreviewUrlRef.current) URL.revokeObjectURL(recordedPreviewUrlRef.current);
     };
-  }, [localPreviewUrl, recordedPreviewUrl]);
+  }, []);
 
-  const detectDurationFromUrl = (objectOrRemoteUrl: string) => {
-    const el = document.createElement('video');
-    el.preload = 'metadata';
-    el.onloadedmetadata = () => {
-      if (Number.isFinite(el.duration) && el.duration > 0) {
-        const mins = Math.max(1, Math.round(el.duration / 60));
-        onChange({ durationMinutes: mins });
-      }
-    };
-    el.src = objectOrRemoteUrl;
+  const applySplitPlan = (durationSec: number, sizeBytes: number) => {
+    const plan = computeVideoSplitPlan(durationSec, sizeBytes);
+    setSplitParts(plan);
+    onSplitPlanChange?.(plan);
+    if (plan.length > 0) {
+      const totalMins =
+        durationSec > 0
+          ? Math.max(1, Math.round(durationSec / 60))
+          : plan.reduce((sum, p) => sum + p.durationMinutes, 0);
+      onChange({ durationMinutes: totalMins });
+    }
+  };
+
+  const detectDurationFromUrl = (objectOrRemoteUrl: string, sizeBytes?: number): Promise<number> => {
+    return new Promise((resolve) => {
+      const el = document.createElement('video');
+      el.preload = 'metadata';
+      const fallback = () => resolve(0);
+      const timer = window.setTimeout(fallback, 4000);
+      el.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        if (Number.isFinite(el.duration) && el.duration > 0) {
+          const secs = Math.round(el.duration);
+          setDetectedDurationSec(secs);
+          if (sizeBytes && sizeBytes > 0) {
+            applySplitPlan(secs, sizeBytes);
+          } else {
+            onChange({ durationMinutes: Math.max(1, Math.round(secs / 60)) });
+          }
+          resolve(secs);
+        } else {
+          resolve(0);
+        }
+      };
+      el.onerror = () => {
+        window.clearTimeout(timer);
+        resolve(0);
+      };
+      el.src = objectOrRemoteUrl;
+    });
   };
 
   const uploadVideoFile = async (
@@ -149,7 +235,8 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
     const preview = URL.createObjectURL(file);
     if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
     setLocalPreviewUrl(preview);
-    detectDurationFromUrl(preview);
+    setVideoSizeBytes(file.size);
+    const detectedPromise = detectDurationFromUrl(preview, file.size);
     setVideoProgress(1);
 
     try {
@@ -163,10 +250,19 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
           videoCancelRef.current = handle;
         },
       });
+      const secs = await detectedPromise;
+      const finalPlan = computeVideoSplitPlan(secs, file.size);
+      setSplitParts(finalPlan);
+      onSplitPlanChange?.(finalPlan);
+      setVideoUploadedAt(nowTimeLabel());
       onChange({
         videoUrl: result.url,
         videoFileName: result.fileName,
         videoSourceType: source,
+        durationMinutes:
+          secs > 0
+            ? Math.max(1, Math.round(secs / 60))
+            : finalPlan.reduce((sum, p) => sum + p.durationMinutes, 0),
       });
       setVideoProgress(null);
       videoCancelRef.current = null;
@@ -174,6 +270,9 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
     } catch (err) {
       setVideoProgress(null);
       videoCancelRef.current = null;
+      setSplitParts([]);
+      onSplitPlanChange?.([]);
+      setVideoUploadedAt(null);
       URL.revokeObjectURL(preview);
       setLocalPreviewUrl(null);
       setUploadError(err instanceof Error ? err.message : 'Não foi possível enviar o vídeo.');
@@ -199,6 +298,8 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
           materialCancelRef.current = handle;
         },
       });
+      setMaterialSizeBytes(file.size);
+      setMaterialUploadedAt(nowTimeLabel());
       onChange({
         materialUrl: result.url,
         materialFileName: result.fileName,
@@ -220,6 +321,118 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
     if (liveVideoRef.current) {
       liveVideoRef.current.srcObject = null;
     }
+  };
+
+  const getCameraStream = async (): Promise<MediaStream> => {
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'user',
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: true,
+      });
+    } catch {
+      return await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: true,
+      });
+    }
+  };
+
+  const startRecorderWithStream = (stream: MediaStream) => {
+    const preferredTypes = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+    const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    const recorder = new MediaRecorder(stream, {
+      ...(mimeType ? { mimeType } : {}),
+      videoBitsPerSecond: 900_000,
+      audioBitsPerSecond: 96_000,
+    });
+
+    recordedChunksRef.current = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        recordedChunksRef.current.push(ev.data);
+      }
+    };
+    recorder.onstop = () => {
+      const blob = new Blob(recordedChunksRef.current, {
+        type: recorder.mimeType || 'video/webm',
+      });
+      if (recordedPreviewUrlRef.current) URL.revokeObjectURL(recordedPreviewUrlRef.current);
+      const url = URL.createObjectURL(blob);
+      setRecordedBlob(blob);
+      setRecordedPreviewUrl(url);
+      setVideoSizeBytes(blob.size);
+      void detectDurationFromUrl(url, blob.size);
+      stopTracks();
+      setIsCameraPreviewing(false);
+      setIsRecording(false);
+    };
+
+    stream.getVideoTracks().forEach((track) => {
+      track.onended = () => {
+        if (recorder.state === 'recording') {
+          recorder.stop();
+        } else {
+          stopTracks();
+          setIsCameraPreviewing(false);
+        }
+      };
+    });
+
+    recorderRef.current = recorder;
+    setRecordedBlob(null);
+    setRecordingSeconds(0);
+    setIsCameraPreviewing(false);
+    setIsRecording(true);
+    recorder.start(500);
+  };
+
+  const openCameraPreview = async () => {
+    setUploadError(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices) {
+      setUploadError('O seu navegador não permite gravação direta. Carregue um vídeo já gravado.');
+      return;
+    }
+    try {
+      stopTracks();
+      const stream = await getCameraStream();
+      mediaStreamRef.current = stream;
+      stream.getVideoTracks().forEach((track) => {
+        track.onended = () => {
+          stopTracks();
+          setIsCameraPreviewing(false);
+        };
+      });
+      setRecordingMode('camera');
+      setRecordedBlob(null);
+      setIsRecording(false);
+      setIsCameraPreviewing(true);
+      attachLiveStream(liveVideoRef.current);
+    } catch {
+      stopTracks();
+      setIsCameraPreviewing(false);
+      setUploadError(
+        'Não foi possível aceder à câmara/microfone. Permita o acesso nas definições do navegador ou carregue um vídeo já gravado.'
+      );
+    }
+  };
+
+  const closeCameraPreview = () => {
+    stopTracks();
+    setIsCameraPreviewing(false);
+  };
+
+  const beginRecordingFromPreview = () => {
+    const stream = mediaStreamRef.current;
+    if (!stream) {
+      void startRecording('camera');
+      return;
+    }
+    startRecorderWithStream(stream);
+    attachLiveStream(liveVideoRef.current);
   };
 
   const startRecording = async (mode: 'camera' | 'screen') => {
@@ -244,57 +457,16 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
         }
         stream = screenStream;
       } else {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: true,
-        });
+        stream = await getCameraStream();
       }
 
       mediaStreamRef.current = stream;
-      if (liveVideoRef.current) {
-        liveVideoRef.current.srcObject = stream;
-      }
-
-      const preferredTypes = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
-      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
-      const recorder = new MediaRecorder(stream, {
-        ...(mimeType ? { mimeType } : {}),
-        videoBitsPerSecond: 900_000,
-        audioBitsPerSecond: 96_000,
-      });
-
-      recordedChunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          recordedChunksRef.current.push(ev.data);
-        }
-      };
-      recorder.onstop = () => {
-        const blob = new Blob(recordedChunksRef.current, {
-          type: recorder.mimeType || 'video/webm',
-        });
-        if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
-        const url = URL.createObjectURL(blob);
-        setRecordedBlob(blob);
-        setRecordedPreviewUrl(url);
-        detectDurationFromUrl(url);
-        stopTracks();
-        setIsRecording(false);
-      };
-
-      stream.getVideoTracks().forEach((track) => {
-        track.onended = () => {
-          if (recorder.state === 'recording') recorder.stop();
-        };
-      });
-
-      recorderRef.current = recorder;
-      setRecordedBlob(null);
-      setRecordingSeconds(0);
-      setIsRecording(true);
-      recorder.start(500);
+      setRecordingMode(mode);
+      startRecorderWithStream(stream);
+      attachLiveStream(liveVideoRef.current);
     } catch {
       stopTracks();
+      setIsCameraPreviewing(false);
       setIsRecording(false);
       setUploadError(
         'Não foi possível aceder à câmara/ecrã. Permita o acesso no navegador ou carregue um ficheiro de vídeo já gravado.'
@@ -318,9 +490,41 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
 
   const minsDisplay = String(Math.floor(recordingSeconds / 60)).padStart(2, '0');
   const secsDisplay = String(recordingSeconds % 60).padStart(2, '0');
+  const hasMaterial = Boolean(materialUrl);
 
   return (
     <div className="space-y-4">
+      {/* Estado de Pronto compacto */}
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+        <span className="font-semibold text-slate-700">Estado de Pronto:</span>
+        <span
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold ${
+            hasSavedPlatformVideo
+              ? 'bg-emerald-100 text-emerald-900'
+              : 'bg-amber-50 text-amber-800 border border-amber-200'
+          }`}
+        >
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>
+            {hasSavedPlatformVideo
+              ? splitParts.length > 1
+                ? `Vídeo carregado (${splitParts.length} partes)`
+                : 'Vídeo carregado'
+              : 'Vídeo pendente'}
+          </span>
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold ${
+            hasMaterial
+              ? 'bg-emerald-100 text-emerald-900'
+              : 'bg-slate-100 text-slate-600'
+          }`}
+        >
+          <Paperclip className="w-3.5 h-3.5" />
+          <span>{hasMaterial ? 'Material adicionado' : 'Material opcional'}</span>
+        </span>
+      </div>
+
       {/* Vídeo da Aula */}
       <div className="border border-slate-200 rounded-xl bg-white p-4 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -357,8 +561,9 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
         </div>
 
         <p className="text-xs text-slate-500">
-          O vídeo fica armazenado e protegido dentro da KLASSORA (sem links externos ou YouTube),
-          garantindo controlo total da qualidade e acesso exclusivo aos alunos inscritos e à administração.
+          Pode carregar ou gravar aulas mais longas sem receio de recusa: se o vídeo for longo, a
+          plataforma divide automaticamente em <strong>2 ou 3 partes sequenciais</strong> para
+          facilitar a publicação e o estudo dos alunos.
         </p>
 
         {videoTab === 'upload' ? (
@@ -372,7 +577,7 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
                     : 'Selecionar vídeo gravado do telemóvel ou computador'}
                 </p>
                 <p className="text-xs text-slate-500">
-                  Formatos suportados: MP4, WebM, MOV · A duração é detetada automaticamente
+                  Até 65 MB direto · Vídeos longos são divididos automaticamente em 2 ou 3 partes
                 </p>
               </div>
               <input
@@ -389,50 +594,88 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
-            {!isRecording && !recordedBlob && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => void startRecording('camera')}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-3 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>Gravar com Câmara e Voz</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void startRecording('screen')}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-3 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg cursor-pointer"
-                >
-                  <Monitor className="w-4 h-4 text-[#0F766E]" />
-                  <span>Gravar Ecrã + Microfone</span>
-                </button>
+            {!isRecording && !isCameraPreviewing && !recordedBlob && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void openCameraPreview()}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-3 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Ligar Câmara e Voz</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void startRecording('screen')}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-3 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg cursor-pointer"
+                  >
+                    <Monitor className="w-4 h-4 text-[#0F766E]" />
+                    <span>Gravar Ecrã + Microfone</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Ao ligar a câmara, a sua imagem aparece imediatamente ao vivo para poder ajustar o
+                  enquadramento e a luz antes de começar a gravar.
+                </p>
               </div>
             )}
 
-            {isRecording && (
+            {(isCameraPreviewing || isRecording) && (
               <div className="space-y-2.5">
                 <div className="aspect-video bg-slate-950 rounded-lg overflow-hidden relative">
                   <video
-                    ref={liveVideoRef}
+                    ref={attachLiveStream}
                     autoPlay
                     muted
                     playsInline
-                    className="w-full h-full object-contain"
+                    className={`w-full h-full ${
+                      recordingMode === 'camera'
+                        ? 'object-cover -scale-x-100'
+                        : 'object-contain'
+                    }`}
                   />
-                  <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-red-600 text-white text-xs font-mono font-semibold flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
-                    <span>A GRAVAR · {minsDisplay}:{secsDisplay}</span>
-                  </div>
+                  {isRecording ? (
+                    <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-red-600 text-white text-xs font-mono font-semibold flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                      <span>A GRAVAR · {minsDisplay}:{secsDisplay}</span>
+                    </div>
+                  ) : (
+                    <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-[#0F766E]/90 text-white text-xs font-semibold flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-300" />
+                      <span>CÂMARA LIGADA · Ajuste a sua posição</span>
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={stopRecording}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer"
-                >
-                  <Square className="w-4 h-4" />
-                  <span>Parar Gravação</span>
-                </button>
+
+                {isRecording ? (
+                  <button
+                    type="button"
+                    onClick={stopRecording}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer"
+                  >
+                    <Square className="w-4 h-4" />
+                    <span>Parar Gravação</span>
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={beginRecordingFromPreview}
+                      className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer"
+                    >
+                      <span className="w-2.5 h-2.5 rounded-full bg-white" />
+                      <span>Iniciar Gravação da Aula</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={closeCameraPreview}
+                      className="px-4 py-2.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                    >
+                      Desligar Câmara
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -499,19 +742,56 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
           </div>
         )}
 
-        {/* Pré-visualização e estado do vídeo guardado */}
+        {/* Plano de Divisão Automática */}
+        {splitParts.length > 1 && videoProgress === null && (
+          <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-teal-950">
+              <Layers className="w-4 h-4 text-[#0F766E] shrink-0" />
+              <span>
+                Divisão Automática Ativada: este vídeo será publicado em {splitParts.length} partes
+              </span>
+            </div>
+            <p className="text-[11px] text-teal-900 leading-relaxed">
+              Para cumprir as regras de vídeos curtos sem negar a sua aula, a plataforma dividiu o
+              vídeo automaticamente. Quando clicar em guardar/publicar, todas as partes serão criadas
+              em sequência e reproduzidas continuamente para os alunos.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              {splitParts.map((part) => (
+                <div
+                  key={part.partNumber}
+                  className="px-2.5 py-2 rounded-lg bg-white border border-teal-200 text-[11px] text-slate-800"
+                >
+                  <p className="font-bold text-[#0F766E]">
+                    Parte {part.partNumber} de {part.totalParts}
+                  </p>
+                  <p className="font-mono text-slate-600 tabular-nums">
+                    {formatSecondsMmSs(part.startSeconds)} – {formatSecondsMmSs(part.endSeconds)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Sinal de Confirmação e Pré-visualização do vídeo */}
         {previewSrc && videoProgress === null && (
           <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0" />
-                <span className="truncate font-medium">
-                  {hasSavedPlatformVideo
-                    ? `Vídeo carregado na plataforma: ${videoFileName || 'Aula em vídeo'}${
-                        videoSourceType === 'recording' ? ' (Gravado na plataforma)' : ''
-                      }`
-                    : 'Vídeo pronto'}
-                </span>
+            <div className="flex items-start justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-300 text-xs text-emerald-950">
+              <div className="flex items-start gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-bold text-emerald-900">
+                    ✓ Vídeo carregado com sucesso{splitParts.length > 1 ? ` (${splitParts.length} partes prontas para publicar)` : ''}
+                  </p>
+                  <p className="text-[11px] text-emerald-800 truncate">
+                    {videoFileName || 'Aula em vídeo'}
+                    {videoSourceType === 'recording' ? ' · Gravado na plataforma' : ''}
+                    {videoSizeBytes > 0 ? ` · ${formatBytesReadable(videoSizeBytes)}` : ''}
+                    {detectedDurationSec > 0 ? ` · Duração: ${formatSecondsMmSs(detectedDurationSec)}` : ''}
+                    {videoUploadedAt ? ` · Enviado às ${videoUploadedAt}` : ''}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -519,6 +799,11 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
                   if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
                   setLocalPreviewUrl(null);
                   setResolvedCloudPreviewUrl(null);
+                  setSplitParts([]);
+                  setVideoUploadedAt(null);
+                  setVideoSizeBytes(0);
+                  setDetectedDurationSec(0);
+                  onSplitPlanChange?.([]);
                   onChange({
                     videoUrl: 'builtin://pending',
                     videoFileName: '',
@@ -546,11 +831,19 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
 
       {/* Material de Apoio */}
       <div className="border border-slate-200 rounded-xl bg-white p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <FileText className="w-4 h-4 text-[#0F766E]" />
-          <span className="text-xs font-bold text-slate-900">
-            Material de Apoio da Aula (Ficheiro e Resumo)
-          </span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FileText className="w-4 h-4 text-[#0F766E]" />
+            <span className="text-xs font-bold text-slate-900">
+              Material de Apoio da Aula (Ficheiro e Resumo)
+            </span>
+          </div>
+          {hasMaterial && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+              <CheckCircle2 className="w-3 h-3 text-[#0F766E]" />
+              <span>Anexado</span>
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
@@ -560,7 +853,7 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
             </label>
             <label className="inline-flex items-center justify-center gap-2 w-full px-3.5 py-2.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer">
               <Paperclip className="w-4 h-4 text-[#0F766E]" />
-              <span>
+              <span className="truncate">
                 {materialFileName
                   ? `Substituir (${materialFileName})`
                   : 'Carregar PDF, DOCX, PPTX ou Imagem'}
@@ -593,11 +886,27 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
             )}
 
             {materialUrl && materialProgress === null && (
-              <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-                <span className="truncate font-medium">{materialFileName || 'Material anexado'}</span>
+              <div className="flex items-start justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-300 text-xs text-emerald-950">
+                <div className="flex items-start gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="font-bold text-emerald-900">
+                      ✓ Material de apoio adicionado com sucesso
+                    </p>
+                    <p className="text-[11px] text-emerald-800 truncate">
+                      {materialFileName || 'Material anexado'}
+                      {materialSizeBytes > 0 ? ` · ${formatBytesReadable(materialSizeBytes)}` : ''}
+                      {materialUploadedAt ? ` · Anexado às ${materialUploadedAt}` : ''}
+                    </p>
+                  </div>
+                </div>
                 <button
                   type="button"
-                  onClick={() => onChange({ materialUrl: '', materialFileName: '' })}
+                  onClick={() => {
+                    setMaterialUploadedAt(null);
+                    setMaterialSizeBytes(0);
+                    onChange({ materialUrl: '', materialFileName: '' });
+                  }}
                   className="text-red-600 hover:underline shrink-0 cursor-pointer"
                 >
                   Remover

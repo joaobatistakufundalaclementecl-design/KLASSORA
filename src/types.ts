@@ -32,6 +32,10 @@ export interface Lesson {
   videoUrl: string;
   videoFileName?: string;
   videoSourceType?: 'upload' | 'recording' | 'builtin';
+  videoPartNumber?: number;
+  videoTotalParts?: number;
+  videoStartSeconds?: number;
+  videoEndSeconds?: number;
   materialSummary: string;
   materialUrl?: string;
   materialFileName?: string;
@@ -85,7 +89,7 @@ export interface Order {
   buyerName: string;
   sellerId: string;
   sellerName: string;
-  itemType: 'course' | 'book';
+  itemType: 'course' | 'book' | 'virtual_room' | 'virtual_room_fee' | 'virtual_room_class_fee';
   itemId: string;
   itemTitle: string;
   grossAmountKz: number;
@@ -241,6 +245,8 @@ export interface PlatformSettings {
   reactivatedAt?: string;
   extraYieldsEnabled?: boolean;
   extraYieldsPausedReason?: string;
+  virtualRoomPackageFeeKz?: number;
+  virtualRoomClassFeeKz?: number;
   updatedAt: string;
 }
 
@@ -333,10 +339,119 @@ export interface BankTransferProof {
   createdAt: string;
 }
 
+export type VirtualRoomStatus = 'pending_approval' | 'published' | 'archived' | 'rejected';
+
+export interface VirtualRoom {
+  id: string;
+  title: string;
+  category: string;
+  description: string;
+  priceKz: number;
+  courseId?: string;
+  courseTitle?: string;
+  scheduleLabel: string;
+  instructorId: string;
+  instructorName: string;
+  instructorPaid?: boolean;
+  instructorPaidAt?: string;
+  packageFeeKz?: number;
+  perClassFeeKz?: number;
+  paidClassCredits?: number;
+  classesConducted?: number;
+  isLive: boolean;
+  status: VirtualRoomStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VirtualRoomAccess {
+  id: string; // `${roomId}_${studentId}`
+  roomId: string;
+  studentId: string;
+  studentName: string;
+  instructorId: string;
+  grantedAt: string;
+}
+
+export interface VirtualRoomMessage {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole;
+  isInstructorBroadcast: boolean;
+  body: string;
+  replyToId?: string;
+  replyToSender?: string;
+  replyToPreview?: string;
+  createdAt: string;
+}
+
+export interface VirtualRoomParticipant {
+  id: string; // user uid
+  roomId: string;
+  userName: string;
+  userRole: UserRole;
+  isHost: boolean;
+  audioEnabled: boolean;
+  videoEnabled: boolean;
+  handRaised: boolean;
+  joinedAt: string;
+  lastSeenAt: string;
+}
+
+export interface VirtualRoomSignal {
+  id: string;
+  roomId: string;
+  fromId: string;
+  toId: string;
+  type: 'offer' | 'answer' | 'ice';
+  payload: string;
+  createdAt: string;
+}
+
+export type VirtualRoomMaterialCategory = 'book' | 'diagram' | 'image' | 'slides' | 'notes';
+
+export interface VirtualRoomMaterial {
+  id: string;
+  roomId: string;
+  uploaderId: string;
+  uploaderName: string;
+  title: string;
+  category: VirtualRoomMaterialCategory;
+  description?: string;
+  fileUrl: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface CourseQuestion {
+  id: string;
+  courseId: string;
+  instructorId: string;
+  studentThreadId: string;
+  enrollmentId?: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole;
+  isInstructorReply: boolean;
+  lessonId?: string;
+  lessonTitle?: string;
+  body: string;
+  replyToId?: string;
+  replyToSender?: string;
+  replyToPreview?: string;
+  createdAt: string;
+}
+
 export interface PlatformState {
   users: User[];
   courses: Course[];
   books: Book[];
+  virtualRooms: VirtualRoom[];
+  virtualRoomAccess: VirtualRoomAccess[];
   orders: Order[];
   enrollments: Enrollment[];
   certificates: Certificate[];

@@ -13,6 +13,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   query,
@@ -33,6 +34,8 @@ import {
   isTransientFirestoreError,
 } from '../firebase';
 import {
+  DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ,
+  DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ,
   EXTRA_YIELD_MIN_BALANCE_KZ,
   EXTRA_YIELD_PLANS,
   INITIAL_PLATFORM_STATE,
@@ -65,6 +68,9 @@ import {
   PlatformState,
   User,
   UserRole,
+  VirtualRoom,
+  VirtualRoomAccess,
+  VirtualRoomStatus,
   WithdrawalRecord,
 } from '../types';
 import {
@@ -148,6 +154,7 @@ interface PlatformContextValue {
     imageUrl: string;
     initialModuleTitle: string;
     initialLesson: Omit<Lesson, 'id'>;
+    initialLessons?: Omit<Lesson, 'id'>[];
   }) => Promise<ActionResult & { courseId?: string }>;
   updateCourse: (
     courseId: string,
@@ -160,6 +167,11 @@ interface PlatformContextValue {
     courseId: string,
     moduleId: string,
     lesson: Omit<Lesson, 'id'>
+  ) => Promise<ActionResult>;
+  addLessonsBatchToModule: (
+    courseId: string,
+    moduleId: string,
+    lessons: Omit<Lesson, 'id'>[]
   ) => Promise<ActionResult>;
   updateLessonInModule: (
     courseId: string,
@@ -193,6 +205,46 @@ interface PlatformContextValue {
   setBookStatus: (bookId: string, status: BookStatus) => Promise<ActionResult>;
   deleteBook: (bookId: string, justification?: string) => Promise<ActionResult>;
 
+  // Virtual Rooms (Paid Live Rooms)
+  createVirtualRoom: (payload: {
+    title: string;
+    category: string;
+    description: string;
+    priceKz: number;
+    scheduleLabel: string;
+    courseId?: string;
+  }) => Promise<ActionResult & { roomId?: string }>;
+  setVirtualRoomStatus: (roomId: string, status: VirtualRoomStatus) => Promise<ActionResult>;
+  toggleVirtualRoomLive: (roomId: string, isLive: boolean) => Promise<ActionResult>;
+  deleteVirtualRoom: (roomId: string) => Promise<ActionResult>;
+  purchaseVirtualRoom: (
+    roomId: string,
+    paymentMethod: string,
+    paymentReference: string,
+    proof?: { proofUrl?: string; proofFileName?: string }
+  ) => Promise<ActionResult>;
+  payVirtualRoomPackageFee: (
+    roomId: string,
+    paymentMethod: string,
+    paymentReference: string,
+    proof?: { proofUrl?: string; proofFileName?: string }
+  ) => Promise<ActionResult>;
+  payVirtualRoomClassFee: (
+    roomId: string,
+    paymentMethod: string,
+    paymentReference: string,
+    proof?: { proofUrl?: string; proofFileName?: string }
+  ) => Promise<ActionResult>;
+  updateVirtualRoomFees: (
+    packageFeeKz: number,
+    perClassFeeKz: number
+  ) => Promise<ActionResult>;
+  updateVirtualRoomPrice: (
+    roomId: string,
+    priceKz: number
+  ) => Promise<ActionResult>;
+  hasVirtualRoomAccess: (roomId: string, userId?: string) => boolean;
+
   // Commerce & Learning
   purchaseCourse: (
     courseId: string,
@@ -208,7 +260,11 @@ interface PlatformContextValue {
   ) => Promise<ActionResult>;
   approveOrder: (orderId: string) => Promise<ActionResult>;
   rejectOrder: (orderId: string, reason: string) => Promise<ActionResult>;
-  hasPendingOrder: (itemType: 'course' | 'book', itemId: string, buyerId?: string) => boolean;
+  hasPendingOrder: (
+    itemType: 'course' | 'book' | 'virtual_room' | 'virtual_room_fee' | 'virtual_room_class_fee',
+    itemId: string,
+    buyerId?: string
+  ) => boolean;
   toggleLessonComplete: (courseId: string, lessonId: string) => Promise<ActionResult>;
   getEnrollment: (courseId: string, studentId?: string) => Enrollment | undefined;
   isEnrolled: (courseId: string, studentId?: string) => boolean;
@@ -330,6 +386,8 @@ const EMPTY_STATE: PlatformState = {
   users: [],
   courses: [],
   books: [],
+  virtualRooms: [],
+  virtualRoomAccess: [],
   orders: [],
   enrollments: [],
   certificates: [],
@@ -442,6 +500,10 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [myCourses, setMyCourses] = useState<Course[]>([]);
   const [publicBooks, setPublicBooks] = useState<Book[]>([]);
   const [myBooks, setMyBooks] = useState<Book[]>([]);
+  const [publicVirtualRooms, setPublicVirtualRooms] = useState<VirtualRoom[]>([]);
+  const [myVirtualRooms, setMyVirtualRooms] = useState<VirtualRoom[]>([]);
+  const [studentRoomAccess, setStudentRoomAccess] = useState<VirtualRoomAccess[]>([]);
+  const [instructorRoomAccess, setInstructorRoomAccess] = useState<VirtualRoomAccess[]>([]);
   const [publicDirectory, setPublicDirectory] = useState<User[]>([]);
   const [adminUsers, setAdminUsers] = useState<User[]>([]);
   const [buyerOrders, setBuyerOrders] = useState<Order[]>([]);
@@ -601,6 +663,14 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             extraYieldsPausedReason: data.extraYieldsPausedReason
               ? String(data.extraYieldsPausedReason)
               : undefined,
+            virtualRoomPackageFeeKz:
+              typeof data.virtualRoomPackageFeeKz === 'number'
+                ? data.virtualRoomPackageFeeKz
+                : DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ,
+            virtualRoomClassFeeKz:
+              typeof data.virtualRoomClassFeeKz === 'number'
+                ? data.virtualRoomClassFeeKz
+                : DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ,
             updatedAt: toIso(data.updatedAt),
           });
         } else {
@@ -608,6 +678,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             id: 'global',
             isNeutralized: false,
             extraYieldsEnabled: true,
+            virtualRoomPackageFeeKz: DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ,
+            virtualRoomClassFeeKz: DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ,
             updatedAt: '',
           });
         }
@@ -615,9 +687,36 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       (err) => handleSnapshotError(err, OperationType.GET, 'platformSettings/global', false)
     );
 
+    const qVirtualRooms = query(collection(db, 'virtualRooms'), where('status', '==', 'published'));
+    const unsubVirtualRooms = onSnapshot(
+      qVirtualRooms,
+      (snap) => {
+        const items: VirtualRoom[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            ...(data as VirtualRoom),
+            id: d.id,
+            isLive: Boolean(data.isLive),
+            instructorPaid:
+              data.instructorPaid === undefined ? true : Boolean(data.instructorPaid),
+            instructorPaidAt: data.instructorPaidAt ? toIso(data.instructorPaidAt) : undefined,
+            paidClassCredits:
+              typeof data.paidClassCredits === 'number' ? data.paidClassCredits : 0,
+            classesConducted:
+              typeof data.classesConducted === 'number' ? data.classesConducted : 0,
+            createdAt: toIso(data.createdAt),
+            updatedAt: toIso(data.updatedAt),
+          };
+        });
+        setPublicVirtualRooms(items);
+      },
+      (err) => handleSnapshotError(err, OperationType.LIST, 'virtualRooms', false)
+    );
+
     return () => {
       unsubCourses();
       unsubBooks();
+      unsubVirtualRooms();
       unsubPlatformSettings();
     };
   }, []);
@@ -684,6 +783,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!authReady || !firebaseUser || !currentUser) {
       setMyCourses([]);
       setMyBooks([]);
+      setMyVirtualRooms([]);
+      setStudentRoomAccess([]);
+      setInstructorRoomAccess([]);
       setPublicDirectory([]);
       setAdminUsers([]);
       setBuyerOrders([]);
@@ -805,6 +907,20 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             snap.docs.map((d) => ({ ...(d.data() as Certificate), id: d.id, issuedAt: toIso(d.data().issuedAt) }))
           ),
         (err) => handleSnapshotError(err, OperationType.LIST, 'certificates')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'virtualRoomAccess'), where('studentId', '==', uid)),
+        (snap) =>
+          setStudentRoomAccess(
+            snap.docs.map((d) => ({
+              ...(d.data() as VirtualRoomAccess),
+              id: d.id,
+              grantedAt: toIso(d.data().grantedAt),
+            }))
+          ),
+        (err) => handleSnapshotError(err, OperationType.LIST, 'virtualRoomAccess')
       )
     );
 
@@ -966,6 +1082,42 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               }))
             ),
           (err) => handleSnapshotError(err, OperationType.LIST, 'adminRequests')
+        ),
+        onSnapshot(
+          collection(db, 'virtualRooms'),
+          (snap) =>
+            setMyVirtualRooms(
+              snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  ...(data as VirtualRoom),
+                  id: d.id,
+                  isLive: Boolean(data.isLive),
+                  instructorPaid:
+                    data.instructorPaid === undefined ? true : Boolean(data.instructorPaid),
+                  instructorPaidAt: data.instructorPaidAt ? toIso(data.instructorPaidAt) : undefined,
+                  paidClassCredits:
+                    typeof data.paidClassCredits === 'number' ? data.paidClassCredits : 0,
+                  classesConducted:
+                    typeof data.classesConducted === 'number' ? data.classesConducted : 0,
+                  createdAt: toIso(data.createdAt),
+                  updatedAt: toIso(data.updatedAt),
+                };
+              })
+            ),
+          (err) => handleSnapshotError(err, OperationType.LIST, 'virtualRooms')
+        ),
+        onSnapshot(
+          collection(db, 'virtualRoomAccess'),
+          (snap) =>
+            setInstructorRoomAccess(
+              snap.docs.map((d) => ({
+                ...(d.data() as VirtualRoomAccess),
+                id: d.id,
+                grantedAt: toIso(d.data().grantedAt),
+              }))
+            ),
+          (err) => handleSnapshotError(err, OperationType.LIST, 'virtualRoomAccess')
         ),
         onSnapshot(
           collection(db, 'auditLogs'),
@@ -1176,6 +1328,42 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 }))
               ),
             (err) => handleSnapshotError(err, OperationType.LIST, 'warnings')
+          ),
+          onSnapshot(
+            query(collection(db, 'virtualRooms'), where('instructorId', '==', uid)),
+            (snap) =>
+              setMyVirtualRooms(
+                snap.docs.map((d) => {
+                  const data = d.data();
+                  return {
+                    ...(data as VirtualRoom),
+                    id: d.id,
+                    isLive: Boolean(data.isLive),
+                    instructorPaid:
+                      data.instructorPaid === undefined ? true : Boolean(data.instructorPaid),
+                    instructorPaidAt: data.instructorPaidAt ? toIso(data.instructorPaidAt) : undefined,
+                    paidClassCredits:
+                      typeof data.paidClassCredits === 'number' ? data.paidClassCredits : 0,
+                    classesConducted:
+                      typeof data.classesConducted === 'number' ? data.classesConducted : 0,
+                    createdAt: toIso(data.createdAt),
+                    updatedAt: toIso(data.updatedAt),
+                  };
+                })
+              ),
+            (err) => handleSnapshotError(err, OperationType.LIST, 'virtualRooms')
+          ),
+          onSnapshot(
+            query(collection(db, 'virtualRoomAccess'), where('instructorId', '==', uid)),
+            (snap) =>
+              setInstructorRoomAccess(
+                snap.docs.map((d) => ({
+                  ...(d.data() as VirtualRoomAccess),
+                  id: d.id,
+                  grantedAt: toIso(d.data().grantedAt),
+                }))
+              ),
+            (err) => handleSnapshotError(err, OperationType.LIST, 'virtualRoomAccess')
           )
         );
       }
@@ -1243,6 +1431,10 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       b.createdAt.localeCompare(a.createdAt)
     ),
     books: mergeById(publicBooks, myBooks).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    virtualRooms: mergeById(publicVirtualRooms, myVirtualRooms).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    ),
+    virtualRoomAccess: mergeById(studentRoomAccess, instructorRoomAccess),
     orders: mergeById(buyerOrders, sellerOrders).sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt)
     ),
@@ -1952,6 +2144,18 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (mName) clean.materialFileName = mName;
     const mLabel = clampStr(lesson.materialDownloadLabel, 140);
     if (mLabel) clean.materialDownloadLabel = mLabel;
+    if (typeof lesson.videoPartNumber === 'number' && lesson.videoPartNumber >= 1) {
+      clean.videoPartNumber = Math.round(lesson.videoPartNumber);
+    }
+    if (typeof lesson.videoTotalParts === 'number' && lesson.videoTotalParts >= 1) {
+      clean.videoTotalParts = Math.round(lesson.videoTotalParts);
+    }
+    if (typeof lesson.videoStartSeconds === 'number' && lesson.videoStartSeconds >= 0) {
+      clean.videoStartSeconds = Math.round(lesson.videoStartSeconds);
+    }
+    if (typeof lesson.videoEndSeconds === 'number' && lesson.videoEndSeconds > 0) {
+      clean.videoEndSeconds = Math.round(lesson.videoEndSeconds);
+    }
     return clean;
   };
 
@@ -1974,11 +2178,15 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const id = generateId('CRS');
     const initialStatus: CourseStatus =
       currentUser.role === 'main_admin' ? 'published' : 'pending_approval';
+    const initialLessonList =
+      payload.initialLessons && payload.initialLessons.length > 0
+        ? payload.initialLessons
+        : [payload.initialLesson];
     const modules: CourseModule[] = [
       {
         id: generateId('MOD'),
         title: clampStr(payload.initialModuleTitle, 140) || 'Módulo 1: Introdução',
-        lessons: [buildCleanLesson(generateId('LES'), payload.initialLesson)],
+        lessons: initialLessonList.map((les) => buildCleanLesson(generateId('LES'), les)),
       },
     ];
     try {
@@ -2168,6 +2376,41 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return { ok: true, message: 'Aula guardada no módulo com sucesso!' };
     } catch (err) {
       return handleMutationError(err, OperationType.UPDATE, `courses/${courseId}`, 'Erro ao guardar aula.');
+    }
+  };
+
+  const addLessonsBatchToModule: PlatformContextValue['addLessonsBatchToModule'] = async (
+    courseId,
+    moduleId,
+    lessons
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const target = state.courses.find((c) => c.id === courseId);
+    if (!target) return { ok: false, message: 'Curso não encontrado.' };
+    if (!lessons.length) return { ok: false, message: 'Nenhuma aula para publicar.' };
+    const newLessons = lessons.map((les) => buildCleanLesson(generateId('LES'), les));
+    const nextModules = target.modules.map((m) =>
+      m.id === moduleId ? { ...m, lessons: [...m.lessons, ...newLessons] } : m
+    );
+    try {
+      await updateDoc(doc(db, 'courses', courseId), {
+        modules: nextModules,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ok: true,
+        message:
+          newLessons.length > 1
+            ? `Aula publicada em ${newLessons.length} partes com sucesso!`
+            : 'Aula guardada no módulo com sucesso!',
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.UPDATE,
+        `courses/${courseId}`,
+        'Erro ao publicar partes da aula.'
+      );
     }
   };
 
@@ -2655,6 +2898,36 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             lastAccessedAt: serverTimestamp(),
           });
         }
+      } else if (order.itemType === 'virtual_room') {
+        const accessId = `${order.itemId}_${order.buyerId}`;
+        batch.set(doc(db, 'virtualRoomAccess', accessId), {
+          id: accessId,
+          roomId: order.itemId,
+          studentId: order.buyerId,
+          studentName: clampStr(order.buyerName, 120),
+          instructorId: order.sellerId,
+          grantedAt: serverTimestamp(),
+        });
+      } else if (order.itemType === 'virtual_room_fee') {
+        batch.update(doc(db, 'virtualRooms', order.itemId), {
+          instructorPaid: true,
+          instructorPaidAt: serverTimestamp(),
+          status: 'published',
+          updatedAt: serverTimestamp(),
+        });
+      } else if (order.itemType === 'virtual_room_class_fee') {
+        const roomSnap = await getDoc(doc(db, 'virtualRooms', order.itemId));
+        if (!roomSnap.exists()) {
+          return { ok: false, message: 'A sala virtual vinculada a este crédito não existe.' };
+        }
+        const currentCredits =
+          typeof roomSnap.data().paidClassCredits === 'number'
+            ? roomSnap.data().paidClassCredits
+            : 0;
+        batch.update(doc(db, 'virtualRooms', order.itemId), {
+          paidClassCredits: currentCredits + 1,
+          updatedAt: serverTimestamp(),
+        });
       }
 
       await batch.commit();
@@ -2853,6 +3126,612 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         o.itemId === bookId &&
         o.status === 'confirmed'
     );
+  };
+
+  const hasVirtualRoomAccess = (roomId: string, userId?: string): boolean => {
+    const uid = userId || currentUser?.id;
+    if (!uid) return false;
+    if (currentUser && uid === currentUser.id && (currentUser.role === 'main_admin' || currentUser.role === 'aux_admin')) {
+      return true;
+    }
+    const room = state.virtualRooms.find((r) => r.id === roomId);
+    if (room && room.instructorId === uid) return true;
+    return state.virtualRoomAccess.some((a) => a.roomId === roomId && a.studentId === uid);
+  };
+
+  const createVirtualRoom: PlatformContextValue['createVirtualRoom'] = async (payload) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão para criar uma sala virtual.' };
+    if (currentUser.status !== 'active') {
+      return { ok: false, message: 'A sua conta encontra-se suspensa.' };
+    }
+    if (platformStatus.isNeutralized && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'A plataforma está temporariamente neutralizada.' };
+    }
+    const title = clampStr(payload.title, 160);
+    const category = clampStr(payload.category, 80);
+    const description = clampStr(payload.description, 2000);
+    const scheduleLabel = clampStr(payload.scheduleLabel, 120);
+    const priceKz = Math.max(0, Math.round(Number(payload.priceKz) || 0));
+
+    if (title.length < 3 || description.length < 5 || scheduleLabel.length < 2) {
+      return { ok: false, message: 'Preencha título, descrição e horário da sala virtual.' };
+    }
+
+    const roomId = generateId('VRM');
+    const isMainAdmin = currentUser.role === 'main_admin';
+    const initialStatus: VirtualRoomStatus = isMainAdmin ? 'published' : 'pending_approval';
+    const packageFeeKz =
+      platformStatus.virtualRoomPackageFeeKz ?? DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ;
+    const perClassFeeKz =
+      platformStatus.virtualRoomClassFeeKz ?? DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ;
+    const linkedCourse = payload.courseId
+      ? state.courses.find((c) => c.id === payload.courseId)
+      : undefined;
+
+    const roomDoc: Record<string, unknown> = {
+      id: roomId,
+      title,
+      category: category || 'Geral',
+      description,
+      priceKz,
+      scheduleLabel,
+      instructorId: currentUser.id,
+      instructorName: clampStr(currentUser.name, 120),
+      instructorPaid: isMainAdmin,
+      packageFeeKz,
+      perClassFeeKz,
+      paidClassCredits: 0,
+      classesConducted: 0,
+      isLive: false,
+      status: initialStatus,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (linkedCourse) {
+      roomDoc.courseId = linkedCourse.id;
+      roomDoc.courseTitle = clampStr(linkedCourse.title, 200);
+    }
+
+    try {
+      await setDoc(doc(db, 'virtualRooms', roomId), roomDoc);
+      await writeAuditLog(
+        currentUser,
+        'Sala Virtual Criada',
+        `Sala virtual "${title}" criada por ${currentUser.name} (Aluno: ${priceKz} Kz · Pacote Formador: ${packageFeeKz} Kz · Aula: ${perClassFeeKz} Kz).`
+      );
+      return {
+        ok: true,
+        roomId,
+        message: isMainAdmin
+          ? 'Sala Virtual criada e publicada com sucesso!'
+          : `Sala Virtual criada! Pague agora o pacote de ativação (${packageFeeKz.toLocaleString('pt-AO')} Kz) para que o Administrador Principal ative a sala.`,
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.CREATE,
+        `virtualRooms/${roomId}`,
+        'Erro ao criar sala virtual.'
+      );
+    }
+  };
+
+  const setVirtualRoomStatus: PlatformContextValue['setVirtualRoomStatus'] = async (
+    roomId,
+    status
+  ) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o Administrador Principal pode aprovar ou alterar o estado de salas virtuais.' };
+    }
+    try {
+      await updateDoc(doc(db, 'virtualRooms', roomId), {
+        status,
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Estado da Sala Virtual Atualizado',
+        `Sala virtual ${roomId} alterada para "${status}".`
+      );
+      return {
+        ok: true,
+        message:
+          status === 'published'
+            ? 'Sala Virtual aprovada e publicada para venda!'
+            : 'Estado da Sala Virtual atualizado.',
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.UPDATE,
+        `virtualRooms/${roomId}`,
+        'Erro ao atualizar estado da sala virtual.'
+      );
+    }
+  };
+
+  const toggleVirtualRoomLive: PlatformContextValue['toggleVirtualRoomLive'] = async (
+    roomId,
+    isLive
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const room = state.virtualRooms.find((r) => r.id === roomId);
+    if (!room) return { ok: false, message: 'Sala virtual não encontrada.' };
+    const isMainAdmin = currentUser.role === 'main_admin';
+    if (room.instructorId !== currentUser.id && !isMainAdmin) {
+      return {
+        ok: false,
+        message: 'Apenas o formador da sala ou o Administrador Principal pode abrir ou encerrar a sessão.',
+      };
+    }
+
+    if (isLive && !isMainAdmin) {
+      if (room.status !== 'published' || room.instructorPaid === false) {
+        return {
+          ok: false,
+          message:
+            'Pague primeiro o pacote da Sala Virtual e aguarde a aprovação do Administrador Principal antes de iniciar aulas ao vivo.',
+        };
+      }
+      const credits = typeof room.paidClassCredits === 'number' ? room.paidClassCredits : 0;
+      if (credits < 1) {
+        const classFee =
+          typeof room.perClassFeeKz === 'number'
+            ? room.perClassFeeKz
+            : platformStatus.virtualRoomClassFeeKz ?? DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ;
+        return {
+          ok: false,
+          message: `Sem créditos de aula ao vivo disponíveis. Cada aula dada na sala virtual requer pagamento de ${classFee.toLocaleString('pt-AO')} Kz e aprovação do Administrador Principal.`,
+        };
+      }
+      try {
+        const conducted =
+          typeof room.classesConducted === 'number' ? room.classesConducted : 0;
+        await updateDoc(doc(db, 'virtualRooms', roomId), {
+          isLive: true,
+          paidClassCredits: credits - 1,
+          classesConducted: conducted + 1,
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog(
+          currentUser,
+          'Aula Ao Vivo Iniciada',
+          `Formador ${currentUser.name} iniciou aula na sala "${room.title}" (1 crédito consumido · restam ${credits - 1}).`
+        );
+        return {
+          ok: true,
+          message: `Aula ao vivo iniciada! (1 crédito consumido · restam ${credits - 1} crédito(s) de aula).`,
+        };
+      } catch (err) {
+        return handleMutationError(
+          err,
+          OperationType.UPDATE,
+          `virtualRooms/${roomId}`,
+          'Erro ao iniciar aula ao vivo.'
+        );
+      }
+    }
+
+    try {
+      await updateDoc(doc(db, 'virtualRooms', roomId), {
+        isLive,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ok: true,
+        message: isLive
+          ? 'Sala Virtual está agora AO VIVO para os alunos!'
+          : 'Sessão ao vivo encerrada.',
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.UPDATE,
+        `virtualRooms/${roomId}`,
+        'Erro ao alterar estado ao vivo da sala.'
+      );
+    }
+  };
+
+  const deleteVirtualRoom: PlatformContextValue['deleteVirtualRoom'] = async (roomId) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const room = state.virtualRooms.find((r) => r.id === roomId);
+    if (!room) return { ok: false, message: 'Sala virtual não encontrada.' };
+    if (room.instructorId !== currentUser.id && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Sem permissão para remover esta sala virtual.' };
+    }
+    try {
+      await deleteDoc(doc(db, 'virtualRooms', roomId));
+      await writeAuditLog(
+        currentUser,
+        'Sala Virtual Removida',
+        `Sala virtual "${room.title}" removida por ${currentUser.name}.`
+      );
+      return { ok: true, message: 'Sala virtual removida com sucesso.' };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.DELETE,
+        `virtualRooms/${roomId}`,
+        'Erro ao remover sala virtual.'
+      );
+    }
+  };
+
+  const purchaseVirtualRoom: PlatformContextValue['purchaseVirtualRoom'] = async (
+    roomId,
+    paymentMethod,
+    paymentReference,
+    proof
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão para adquirir este pacote de sala virtual.' };
+    if (currentUser.status !== 'active') {
+      return { ok: false, message: 'A sua conta encontra-se suspensa e não pode efetuar compras.' };
+    }
+    if (platformStatus.isNeutralized && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'A plataforma está temporariamente neutralizada pelo Administrador Principal.' };
+    }
+
+    const room = state.virtualRooms.find((r) => r.id === roomId);
+    if (!room) return { ok: false, message: 'Sala virtual não encontrada.' };
+    if (room.status !== 'published' || room.instructorPaid === false) {
+      return {
+        ok: false,
+        message:
+          'Esta sala virtual ainda aguarda ativação pelo formador e aprovação do Administrador Principal.',
+      };
+    }
+    if (hasVirtualRoomAccess(roomId, currentUser.id)) {
+      return { ok: false, message: 'Já tem acesso aprovado a esta sala virtual.' };
+    }
+    if (
+      state.orders.some(
+        (o) =>
+          o.buyerId === currentUser.id &&
+          o.itemType === 'virtual_room' &&
+          o.itemId === roomId &&
+          o.status === 'pending_verification'
+      )
+    ) {
+      return {
+        ok: false,
+        message:
+          'Já existe um pedido de acesso a esta sala virtual a aguardar aprovação do Administrador Principal.',
+      };
+    }
+
+    const isWallet = paymentMethod === 'Saldo da Carteira KLASSORA';
+    const gross = room.priceKz;
+    if (isWallet) {
+      const walletBalance = getCreatorFinancials(currentUser.id).availableBalanceKz;
+      if (walletBalance < gross) {
+        return {
+          ok: false,
+          message: `Saldo insuficiente na carteira (${walletBalance.toLocaleString('pt-AO')} Kz). Faça um depósito na sua área "Depósito" para completar ${gross.toLocaleString('pt-AO')} Kz.`,
+        };
+      }
+    } else if (!proof?.proofUrl || proof.proofUrl.trim().length < 5) {
+      return {
+        ok: false,
+        message:
+          'É obrigatório anexar o comprovativo de transferência bancária para o Administrador Principal validar o pagamento.',
+      };
+    }
+
+    const commission = Math.round(gross * 0.2);
+    const net = gross - commission;
+    const orderId = generateId('ORD');
+    const refPrefix = isWallet ? 'CART' : 'REF';
+
+    const orderDoc: Record<string, unknown> = {
+      id: orderId,
+      buyerId: currentUser.id,
+      buyerName: clampStr(currentUser.name, 120),
+      sellerId: room.instructorId,
+      sellerName: clampStr(room.instructorName, 120),
+      itemType: 'virtual_room',
+      itemId: room.id,
+      itemTitle: clampStr(room.title, 200),
+      grossAmountKz: gross,
+      platformCommissionKz: commission,
+      sellerNetKz: net,
+      paymentMethod: clampStr(paymentMethod || 'Transferência Bancária', 120),
+      paymentReference: clampStr(
+        paymentReference || `${refPrefix}-${Math.floor(10000 + Math.random() * 89999)}`,
+        80
+      ),
+      status: 'pending_verification',
+      createdAt: serverTimestamp(),
+    };
+    if (proof?.proofUrl) orderDoc.proofUrl = clampStr(proof.proofUrl, 500);
+    if (proof?.proofFileName) orderDoc.proofFileName = clampStr(proof.proofFileName, 200);
+
+    try {
+      await setDoc(doc(db, 'orders', orderId), orderDoc);
+      await writeAuditLog(
+        currentUser,
+        'Compra de Sala Virtual Submetida',
+        `${currentUser.name} submeteu pedido para a sala virtual "${room.title}" (${gross} Kz · ${paymentMethod || 'Transferência'}). Aguarda aprovação do Administrador Principal.`
+      );
+      return {
+        ok: true,
+        message:
+          'Pagamento e comprovativo enviados! O acesso à Sala Virtual (áudio, vídeo e chat) será libertado assim que o Administrador Principal aprovar.',
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.CREATE,
+        `orders/${orderId}`,
+        'Erro ao registar compra da sala virtual.'
+      );
+    }
+  };
+
+  const payVirtualRoomPackageFee: PlatformContextValue['payVirtualRoomPackageFee'] = async (
+    roomId,
+    paymentMethod,
+    paymentReference,
+    proof
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão para pagar o pacote da sala.' };
+    const room = state.virtualRooms.find((r) => r.id === roomId);
+    if (!room) return { ok: false, message: 'Sala virtual não encontrada.' };
+    if (room.instructorId !== currentUser.id && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o formador criador pode pagar o pacote desta sala.' };
+    }
+    if (room.instructorPaid === true) {
+      return { ok: false, message: 'O pacote desta sala virtual já está pago e ativo.' };
+    }
+    if (
+      state.orders.some(
+        (o) =>
+          o.buyerId === currentUser.id &&
+          o.itemType === 'virtual_room_fee' &&
+          o.itemId === roomId &&
+          o.status === 'pending_verification'
+      )
+    ) {
+      return {
+        ok: false,
+        message:
+          'Já existe um pagamento do pacote desta sala a aguardar aprovação do Administrador Principal.',
+      };
+    }
+    const fee =
+      typeof room.packageFeeKz === 'number'
+        ? room.packageFeeKz
+        : platformStatus.virtualRoomPackageFeeKz ?? DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ;
+    const isWallet = paymentMethod === 'Saldo da Carteira KLASSORA';
+    if (isWallet) {
+      const walletBalance = getCreatorFinancials(currentUser.id).availableBalanceKz;
+      if (walletBalance < fee) {
+        return {
+          ok: false,
+          message: `Saldo insuficiente (${walletBalance.toLocaleString('pt-AO')} Kz). Deposite saldo ou envie comprovativo bancário de ${fee.toLocaleString('pt-AO')} Kz.`,
+        };
+      }
+    } else if (!proof?.proofUrl || proof.proofUrl.trim().length < 5) {
+      return {
+        ok: false,
+        message:
+          'É obrigatório anexar o comprovativo de transferência bancária para aprovação do Administrador Principal.',
+      };
+    }
+    const orderId = generateId('ORD');
+    const refPrefix = isWallet ? 'CART' : 'PKG';
+    const orderDoc: Record<string, unknown> = {
+      id: orderId,
+      buyerId: currentUser.id,
+      buyerName: clampStr(currentUser.name, 120),
+      sellerId: 'KLASSORA',
+      sellerName: 'KLASSORA Plataforma',
+      itemType: 'virtual_room_fee',
+      itemId: room.id,
+      itemTitle: clampStr(`Pacote Sala Virtual: ${room.title}`, 200),
+      grossAmountKz: fee,
+      platformCommissionKz: fee,
+      sellerNetKz: 0,
+      paymentMethod: clampStr(paymentMethod || 'Transferência Bancária', 120),
+      paymentReference: clampStr(
+        paymentReference || `${refPrefix}-${Math.floor(10000 + Math.random() * 89999)}`,
+        80
+      ),
+      status: 'pending_verification',
+      createdAt: serverTimestamp(),
+    };
+    if (proof?.proofUrl) orderDoc.proofUrl = clampStr(proof.proofUrl, 500);
+    if (proof?.proofFileName) orderDoc.proofFileName = clampStr(proof.proofFileName, 200);
+    try {
+      await setDoc(doc(db, 'orders', orderId), orderDoc);
+      await writeAuditLog(
+        currentUser,
+        'Pagamento Pacote Sala Virtual',
+        `Formador ${currentUser.name} submeteu pagamento do pacote da sala "${room.title}" (${fee} Kz).`
+      );
+      return {
+        ok: true,
+        message:
+          'Pagamento do pacote submetido! Assim que o Administrador Principal aprovar, a sala será ativada e publicada para inscrição dos alunos.',
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.CREATE,
+        `orders/${orderId}`,
+        'Erro ao submeter pagamento do pacote da sala.'
+      );
+    }
+  };
+
+  const payVirtualRoomClassFee: PlatformContextValue['payVirtualRoomClassFee'] = async (
+    roomId,
+    paymentMethod,
+    paymentReference,
+    proof
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão para pagar uma aula ao vivo.' };
+    const room = state.virtualRooms.find((r) => r.id === roomId);
+    if (!room) return { ok: false, message: 'Sala virtual não encontrada.' };
+    if (room.instructorId !== currentUser.id && currentUser.role !== 'main_admin') {
+      return { ok: false, message: 'Apenas o formador desta sala pode pagar créditos de aula.' };
+    }
+    if (room.instructorPaid === false) {
+      return {
+        ok: false,
+        message: 'Pague e ative primeiro o pacote da sala virtual antes de comprar aulas ao vivo.',
+      };
+    }
+    const fee =
+      typeof room.perClassFeeKz === 'number'
+        ? room.perClassFeeKz
+        : platformStatus.virtualRoomClassFeeKz ?? DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ;
+    const isWallet = paymentMethod === 'Saldo da Carteira KLASSORA';
+    if (isWallet) {
+      const walletBalance = getCreatorFinancials(currentUser.id).availableBalanceKz;
+      if (walletBalance < fee) {
+        return {
+          ok: false,
+          message: `Saldo insuficiente (${walletBalance.toLocaleString('pt-AO')} Kz). Deposite saldo ou envie comprovativo de ${fee.toLocaleString('pt-AO')} Kz.`,
+        };
+      }
+    } else if (!proof?.proofUrl || proof.proofUrl.trim().length < 5) {
+      return {
+        ok: false,
+        message:
+          'É obrigatório anexar o comprovativo de transferência bancária para o Administrador Principal validar.',
+      };
+    }
+    const orderId = generateId('ORD');
+    const refPrefix = isWallet ? 'CART' : 'AULA';
+    const orderDoc: Record<string, unknown> = {
+      id: orderId,
+      buyerId: currentUser.id,
+      buyerName: clampStr(currentUser.name, 120),
+      sellerId: 'KLASSORA',
+      sellerName: 'KLASSORA Plataforma',
+      itemType: 'virtual_room_class_fee',
+      itemId: room.id,
+      itemTitle: clampStr(`Crédito 1 Aula Ao Vivo: ${room.title}`, 200),
+      grossAmountKz: fee,
+      platformCommissionKz: fee,
+      sellerNetKz: 0,
+      paymentMethod: clampStr(paymentMethod || 'Transferência Bancária', 120),
+      paymentReference: clampStr(
+        paymentReference || `${refPrefix}-${Math.floor(10000 + Math.random() * 89999)}`,
+        80
+      ),
+      status: 'pending_verification',
+      createdAt: serverTimestamp(),
+    };
+    if (proof?.proofUrl) orderDoc.proofUrl = clampStr(proof.proofUrl, 500);
+    if (proof?.proofFileName) orderDoc.proofFileName = clampStr(proof.proofFileName, 200);
+    try {
+      await setDoc(doc(db, 'orders', orderId), orderDoc);
+      await writeAuditLog(
+        currentUser,
+        'Pagamento de Aula Ao Vivo Submetido',
+        `Formador ${currentUser.name} submeteu taxa de 1 aula ao vivo na sala "${room.title}" (${fee} Kz).`
+      );
+      return {
+        ok: true,
+        message:
+          'Taxa de aula ao vivo submetida! Após aprovação do Administrador Principal, +1 crédito de aula ficará disponível para abrir a sessão.',
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.CREATE,
+        `orders/${orderId}`,
+        'Erro ao submeter taxa de aula ao vivo.'
+      );
+    }
+  };
+
+  const updateVirtualRoomFees: PlatformContextValue['updateVirtualRoomFees'] = async (
+    packageFeeKz,
+    perClassFeeKz
+  ) => {
+    if (!currentUser || currentUser.role !== 'main_admin') {
+      return {
+        ok: false,
+        message: 'Apenas o Administrador Principal pode definir as taxas das Salas Virtuais.',
+      };
+    }
+    const cleanPkg = Math.round(Number(packageFeeKz) || 0);
+    const cleanClass = Math.round(Number(perClassFeeKz) || 0);
+    if (cleanPkg < 500 || cleanClass < 500) {
+      return { ok: false, message: 'Os valores mínimos são 500 Kz para pacote e aula ao vivo.' };
+    }
+    try {
+      await setDoc(
+        doc(db, 'platformSettings', 'global'),
+        {
+          id: 'global',
+          isNeutralized: platformStatus.isNeutralized,
+          virtualRoomPackageFeeKz: cleanPkg,
+          virtualRoomClassFeeKz: cleanClass,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      await writeAuditLog(
+        currentUser,
+        'Taxas de Sala Virtual Atualizadas',
+        `Pacote Formador: ${cleanPkg} Kz · Taxa por Aula Ao Vivo: ${cleanClass} Kz.`
+      );
+      return {
+        ok: true,
+        message: `Taxas atualizadas! Pacote Formador: ${cleanPkg.toLocaleString('pt-AO')} Kz · Aula Ao Vivo: ${cleanClass.toLocaleString('pt-AO')} Kz.`,
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.WRITE,
+        'platformSettings/global',
+        'Erro ao atualizar taxas de sala virtual.'
+      );
+    }
+  };
+
+  const updateVirtualRoomPrice: PlatformContextValue['updateVirtualRoomPrice'] = async (
+    roomId,
+    priceKz
+  ) => {
+    if (!currentUser) return { ok: false, message: 'Inicie sessão.' };
+    const room = state.virtualRooms.find((r) => r.id === roomId);
+    if (!room) return { ok: false, message: 'Sala virtual não encontrada.' };
+    const isOwner = room.instructorId === currentUser.id;
+    const isAdmin = currentUser.role === 'main_admin';
+    if (!isOwner && !isAdmin) {
+      return {
+        ok: false,
+        message: 'Apenas o formador da sala ou o administrador pode alterar o preço.',
+      };
+    }
+    const cleanPrice = Math.max(0, Math.round(Number(priceKz) || 0));
+    try {
+      await updateDoc(doc(db, 'virtualRooms', roomId), {
+        priceKz: cleanPrice,
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        currentUser,
+        'Preço da Sala Virtual Atualizado',
+        `Sala "${room.title}" atualizada para ${cleanPrice.toLocaleString('pt-AO')} Kz por aluno.`
+      );
+      return {
+        ok: true,
+        message: `Preço por aluno atualizado para ${cleanPrice.toLocaleString('pt-AO')} Kz!`,
+      };
+    } catch (err) {
+      return handleMutationError(
+        err,
+        OperationType.UPDATE,
+        `virtualRooms/${roomId}`,
+        'Erro ao atualizar o preço da sala virtual.'
+      );
+    }
   };
 
   const getCreatorFinancials = (userId: string): CreatorFinancialSummary => {
@@ -4640,12 +5519,23 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         deleteCourse,
         addModuleToCourse,
         addLessonToModule,
+        addLessonsBatchToModule,
         updateLessonInModule,
         deleteLessonFromModule,
         createBook,
         updateBook,
         setBookStatus,
         deleteBook,
+        createVirtualRoom,
+        setVirtualRoomStatus,
+        toggleVirtualRoomLive,
+        deleteVirtualRoom,
+        purchaseVirtualRoom,
+        payVirtualRoomPackageFee,
+        payVirtualRoomClassFee,
+        updateVirtualRoomFees,
+        updateVirtualRoomPrice,
+        hasVirtualRoomAccess,
         purchaseCourse,
         purchaseBook,
         approveOrder,

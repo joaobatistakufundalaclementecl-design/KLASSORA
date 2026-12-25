@@ -8,6 +8,8 @@ export type AppRoute =
   | 'courses'
   | 'course_detail'
   | 'books'
+  | 'virtual_rooms'
+  | 'virtual_room_live'
   | 'dashboard'
   | 'messages'
   | 'contacts'
@@ -29,6 +31,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentRoute, onNavigate }) => {
   const navItems: { label: string; route: AppRoute; badge?: number }[] = [
     { label: 'Início', route: 'home' },
     { label: 'Cursos', route: 'courses' },
+    { label: 'Salas Virtuais', route: 'virtual_rooms' },
     { label: 'Livros', route: 'books' },
     ...(currentUser
       ? [
@@ -74,7 +77,8 @@ export const Navbar: React.FC<NavbarProps> = ({ currentRoute, onNavigate }) => {
           {navItems.map((item) => {
             const active =
               currentRoute === item.route ||
-              (item.route === 'courses' && currentRoute === 'course_detail');
+              (item.route === 'courses' && currentRoute === 'course_detail') ||
+              (item.route === 'virtual_rooms' && currentRoute === 'virtual_room_live');
             return (
               <button
                 key={item.route}

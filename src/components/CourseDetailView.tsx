@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Award,
@@ -6,10 +6,12 @@ import {
   Circle,
   Download,
   FileText,
+  Layers,
   Lock,
   MessageSquare,
   Pause,
   Play,
+  Radio,
   RotateCcw,
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
@@ -22,13 +24,15 @@ import {
 import { SmartImage } from './SmartImage';
 import { CheckoutModal } from './CheckoutModal';
 import { CertificateModal } from './CertificateModal';
-import { resolvePlatformMediaBlob } from '../utils/mediaStorage';
+import { CourseQuestionsPanel } from './CourseQuestionsPanel';
+import { formatSecondsMmSs, resolvePlatformMediaBlob } from '../utils/mediaStorage';
 
 interface CourseDetailViewProps {
   courseId: string;
   onBack: () => void;
   onRequireAuth: () => void;
   onOpenMessages: (recipientId: string, subject: string) => void;
+  onOpenVirtualRoom?: (roomId: string) => void;
 }
 
 function getYouTubeEmbedUrl(url: string): string | null {
@@ -53,6 +57,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   onBack,
   onRequireAuth,
   onOpenMessages,
+  onOpenVirtualRoom,
 }) => {
   const {
     state,
@@ -61,6 +66,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
     getEnrollment,
     purchaseCourse,
     hasPendingOrder,
+    hasVirtualRoomAccess,
     toggleLessonComplete,
   } = usePlatform();
 
@@ -78,6 +84,9 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   const [loadingCloudVideo, setLoadingCloudVideo] = useState(false);
   const [cloudVideoError, setCloudVideoError] = useState<string | null>(null);
   const [downloadingMaterial, setDownloadingMaterial] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const autoAdvancedLessonRef = useRef<string | null>(null);
+  const [partElapsedSec, setPartElapsedSec] = useState(0);
 
   const enrolled = course ? isEnrolled(course.id) : false;
   const pendingPurchase =
@@ -117,6 +126,8 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   useEffect(() => {
     setIsPlaying(false);
     setPlayProgressPct(0);
+    setPartElapsedSec(0);
+    autoAdvancedLessonRef.current = null;
   }, [activeLessonId]);
 
   useEffect(() => {
@@ -197,6 +208,13 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
         (cert) => cert.studentId === currentUser.id && cert.courseId === course.id
       )
     : undefined;
+
+  const linkedVirtualRooms = state.virtualRooms.filter(
+    (vr) =>
+      vr.courseId === course.id &&
+      vr.status === 'published' &&
+      vr.instructorPaid !== false
+  );
 
   const handleBuyClick = () => {
     if (!currentUser) {
@@ -359,12 +377,74 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                     </div>
                   ) : playableDirectVideoUrl ? (
                     <video
+                      ref={videoRef}
                       key={`${activeLesson.id}-${playableDirectVideoUrl}`}
                       src={playableDirectVideoUrl}
                       controls
                       playsInline
                       controlsList="nodownload"
                       onContextMenu={(e) => e.preventDefault()}
+                      onLoadedMetadata={() => {
+                        const el = videoRef.current;
+                        if (
+                          el &&
+                          typeof activeLesson.videoStartSeconds === 'number' &&
+                          activeLesson.videoStartSeconds > 0
+                        ) {
+                          try {
+                            el.currentTime = activeLesson.videoStartSeconds;
+                          } catch {
+                            // ignore seek error before ready
+                          }
+                        }
+                      }}
+                      onTimeUpdate={() => {
+                        const el = videoRef.current;
+                        if (!el) return;
+                        const start = activeLesson.videoStartSeconds ?? 0;
+                        const end = activeLesson.videoEndSeconds;
+                        setPartElapsedSec(Math.max(0, el.currentTime - start));
+                        if (
+                          typeof end === 'number' &&
+                          end > start &&
+                          el.currentTime >= end - 0.15
+                        ) {
+                          el.pause();
+                          if (autoAdvancedLessonRef.current !== activeLesson.id) {
+                            autoAdvancedLessonRef.current = activeLesson.id;
+                            const flat = course.modules.flatMap((m) => m.lessons);
+                            const idx = flat.findIndex((l) => l.id === activeLesson!.id);
+                            if (idx >= 0 && idx < flat.length - 1) {
+                              const next = flat[idx + 1];
+                              if (
+                                next.videoUrl === activeLesson.videoUrl &&
+                                (next.videoPartNumber || 0) > (activeLesson.videoPartNumber || 0)
+                              ) {
+                                setToast(`A avançar para ${next.title}...`);
+                                window.setTimeout(() => setToast(null), 3500);
+                                setActiveLessonId(next.id);
+                              }
+                            }
+                          }
+                        }
+                      }}
+                      onEnded={() => {
+                        if (autoAdvancedLessonRef.current === activeLesson.id) return;
+                        const flat = course.modules.flatMap((m) => m.lessons);
+                        const idx = flat.findIndex((l) => l.id === activeLesson!.id);
+                        if (idx >= 0 && idx < flat.length - 1) {
+                          const next = flat[idx + 1];
+                          if (
+                            next.videoUrl === activeLesson.videoUrl &&
+                            (next.videoPartNumber || 0) > (activeLesson.videoPartNumber || 0)
+                          ) {
+                            autoAdvancedLessonRef.current = activeLesson.id;
+                            setToast(`A avançar para ${next.title}...`);
+                            window.setTimeout(() => setToast(null), 3500);
+                            setActiveLessonId(next.id);
+                          }
+                        }
+                      }}
                       className="w-full h-full bg-black"
                     />
                   ) : null
@@ -449,8 +529,31 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
               {/* Lesson Controls & Materials */}
               <div className="p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <p className="text-xs text-slate-500">Lição atual</p>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs text-slate-500">Lição atual</p>
+                      {activeLesson.videoTotalParts && activeLesson.videoTotalParts > 1 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-[11px] font-bold text-[#0F766E]">
+                          <Layers className="w-3 h-3" />
+                          <span>
+                            Parte {activeLesson.videoPartNumber || 1} de{' '}
+                            {activeLesson.videoTotalParts}
+                          </span>
+                          {typeof activeLesson.videoStartSeconds === 'number' &&
+                            typeof activeLesson.videoEndSeconds === 'number' && (
+                              <span className="font-mono font-normal text-teal-800">
+                                · {formatSecondsMmSs(partElapsedSec)} /{' '}
+                                {formatSecondsMmSs(
+                                  Math.max(
+                                    1,
+                                    activeLesson.videoEndSeconds - activeLesson.videoStartSeconds
+                                  )
+                                )}
+                              </span>
+                            )}
+                        </span>
+                      )}
+                    </div>
                     <h3 className="text-lg font-semibold text-slate-900">{activeLesson.title}</h3>
                   </div>
 
@@ -512,6 +615,23 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
             </div>
           )}
 
+          {/* Direct Student <-> Instructor Q&A right inside the course */}
+          {hasAccess && (
+            <CourseQuestionsPanel
+              courseId={course.id}
+              instructorId={course.instructorId}
+              mode={isOwnerOrAdmin ? 'instructor' : 'student'}
+              enrollmentId={enrollment?.id}
+              activeLessonId={activeLesson?.id}
+              activeLessonTitle={activeLesson?.title}
+              onOpenMessages={() =>
+                onOpenMessages(course.instructorId, `Dúvida sobre o curso: ${course.title}`)
+              }
+              onOpenVirtualRoom={onOpenVirtualRoom}
+              linkedVirtualRooms={linkedVirtualRooms}
+            />
+          )}
+
           {/* Course Modules & Lessons Curriculum */}
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
             <div className="flex items-center justify-between">
@@ -557,8 +677,13 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                             ) : (
                               <Lock className="w-4 h-4 text-slate-400 shrink-0" />
                             )}
-                            <span className="text-sm font-medium text-slate-800 truncate">
-                              {lesson.title}
+                            <span className="text-sm font-medium text-slate-800 truncate flex items-center gap-2">
+                              <span className="truncate">{lesson.title}</span>
+                              {lesson.videoTotalParts && lesson.videoTotalParts > 1 && (
+                                <span className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-50 text-[#0F766E] border border-teal-200">
+                                  P{lesson.videoPartNumber || 1}/{lesson.videoTotalParts}
+                                </span>
+                              )}
                             </span>
                           </div>
                           <span className="text-xs text-slate-500 font-mono tabular-nums shrink-0">
@@ -679,6 +804,72 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
               </button>
             </div>
           </div>
+
+          {linkedVirtualRooms.length > 0 && (
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#0F766E] uppercase tracking-wider">
+                <Radio className="w-4 h-4" />
+                <span>Pacote Avançado · Sala Virtual Ao Vivo</span>
+              </div>
+              <p className="text-xs text-slate-700 leading-relaxed">
+                Quer aprofundar este curso gravado diretamente com o formador? Participe numa Sala
+                Virtual paga com áudio, vídeo ao vivo e chat único.
+              </p>
+              <div className="space-y-2.5">
+                {linkedVirtualRooms.map((vr) => {
+                  const roomAccess = hasVirtualRoomAccess(vr.id);
+                  const roomPending = !roomAccess && hasPendingOrder('virtual_room', vr.id);
+                  return (
+                    <div
+                      key={vr.id}
+                      className="bg-white border border-emerald-200 rounded-lg p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 leading-snug">
+                            {vr.title}
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">{vr.scheduleLabel}</p>
+                        </div>
+                        {vr.isLive && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold shrink-0">
+                            AO VIVO
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-600">Valor do lugar</span>
+                        <span className="text-base font-bold text-[#0F766E] tabular-nums">
+                          {formatKz(vr.priceKz)}
+                        </span>
+                      </div>
+                      {roomPending ? (
+                        <p className="text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5 text-center">
+                          Pagamento submetido · Aguarda Admin
+                        </p>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!currentUser) {
+                              onRequireAuth();
+                              return;
+                            }
+                            onOpenVirtualRoom?.(vr.id);
+                          }}
+                          className="w-full py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                        >
+                          {roomAccess
+                            ? 'Entrar na Sala Virtual'
+                            : `Pagar e Entrar (${formatKz(vr.priceKz)})`}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </aside>
       </div>
 

@@ -15,9 +15,149 @@ import { generateId } from './format';
 
 export const MAX_STORAGE_VIDEO_BYTES = 250 * 1024 * 1024;
 export const MAX_STORAGE_MATERIAL_BYTES = 25 * 1024 * 1024;
-export const MAX_CLOUD_DB_VIDEO_BYTES = 18 * 1024 * 1024; // 18 MB (~41 chunks)
+export const MAX_CLOUD_DB_VIDEO_BYTES = 65 * 1024 * 1024; // 65 MB (~150 chunks)
 export const MAX_CLOUD_DB_MATERIAL_BYTES = 12 * 1024 * 1024; // 12 MB
 const CHUNK_BINARY_BYTES = 450 * 1024; // ~600 KB base64 (< 1 MB Firestore doc limit)
+
+export interface VideoSplitPart {
+  partNumber: number;
+  totalParts: number;
+  startSeconds: number;
+  endSeconds: number;
+  durationMinutes: number;
+  label: string;
+}
+
+export function formatSecondsMmSs(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatBytesReadable(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/**
+ * Automatically divides longer or heavier videos into 2 or 3 sequential parts
+ * (or more if above 45 MB) so instructors never have lessons rejected for length.
+ */
+export function computeVideoSplitPlan(
+  durationSeconds: number,
+  sizeBytes: number
+): VideoSplitPart[] {
+  const safeDuration =
+    Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? Math.round(durationSeconds)
+      : Math.max(60, Math.round((sizeBytes / (1024 * 1024)) * 30));
+  const mb = sizeBytes / (1024 * 1024);
+
+  let numParts = 1;
+  if (safeDuration <= 300 && mb <= 14) {
+    numParts = 1;
+  } else if (safeDuration <= 720 && mb <= 28) {
+    numParts = 2;
+  } else if (mb <= 45) {
+    numParts = 3;
+  } else {
+    numParts = Math.max(3, Math.ceil(mb / 14));
+  }
+
+  if (numParts <= 1) {
+    return [
+      {
+        partNumber: 1,
+        totalParts: 1,
+        startSeconds: 0,
+        endSeconds: safeDuration,
+        durationMinutes: Math.max(1, Math.round(safeDuration / 60)),
+        label: `Parte única (${formatSecondsMmSs(0)}–${formatSecondsMmSs(safeDuration)})`,
+      },
+    ];
+  }
+
+  const partLength = safeDuration / numParts;
+  const parts: VideoSplitPart[] = [];
+  for (let i = 0; i < numParts; i++) {
+    const startSeconds = Math.round(i * partLength);
+    const endSeconds = i === numParts - 1 ? safeDuration : Math.round((i + 1) * partLength);
+    const spanSeconds = Math.max(1, endSeconds - startSeconds);
+    parts.push({
+      partNumber: i + 1,
+      totalParts: numParts,
+      startSeconds,
+      endSeconds,
+      durationMinutes: Math.max(1, Math.round(spanSeconds / 60)),
+      label: `Parte ${i + 1} de ${numParts} (${formatSecondsMmSs(startSeconds)}–${formatSecondsMmSs(endSeconds)})`,
+    });
+  }
+  return parts;
+}
+
+/**
+ * Resizes and compresses a course cover image in the browser to a compact JPEG data URL
+ * so it saves safely inside Firestore (max ~320 KB, well under the 450 KB field rule).
+ */
+export async function compressCoverImage(file: File, maxBytes = 320_000): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Selecione um ficheiro de imagem válido (JPG, PNG ou WebP).');
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Não foi possível processar a imagem de capa.'));
+    el.src = dataUrl;
+  });
+
+  const maxWidth = 1280;
+  const maxHeight = 720;
+  let width = img.naturalWidth || maxWidth;
+  let height = img.naturalHeight || maxHeight;
+  const ratio = Math.min(1, maxWidth / width, maxHeight / height);
+  width = Math.max(1, Math.round(width * ratio));
+  height = Math.max(1, Math.round(height * ratio));
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+
+  let quality = 0.86;
+  let output = '';
+  for (let attempt = 0; attempt < 6; attempt++) {
+    canvas.width = width;
+    canvas.height = height;
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    output = canvas.toDataURL('image/jpeg', quality);
+    if (output.length <= maxBytes) return output;
+    if (quality > 0.54) {
+      quality -= 0.1;
+    } else {
+      width = Math.max(320, Math.round(width * 0.82));
+      height = Math.max(180, Math.round(height * 0.82));
+      quality = 0.72;
+    }
+  }
+  return output;
+}
 
 let storageUnavailableInSession = false;
 
@@ -138,7 +278,7 @@ async function uploadChunkedToFirestore(
     const mb = (file.size / (1024 * 1024)).toFixed(1);
     const limitMb = Math.round(maxBytes / (1024 * 1024));
     throw new Error(
-      `O ficheiro tem ${mb} MB. No armazenamento direto da plataforma o limite atual é ${limitMb} MB por ficheiro. Dica: grave a aula em partes menores ou comprima o vídeo antes de enviar (para ficheiros até 250 MB, ative o Firebase Storage na Consola).`
+      `O ficheiro tem ${mb} MB. No armazenamento direto da plataforma o limite por ficheiro é ${limitMb} MB (para permitir divisão automática em 2 ou 3 partes). Para vídeos acima de ${limitMb} MB, comprima ligeiramente ou envie em duas gravações separadas.`
     );
   }
 

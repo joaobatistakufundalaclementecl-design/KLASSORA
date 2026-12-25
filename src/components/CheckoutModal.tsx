@@ -21,7 +21,7 @@ import { ReceiptProofUploader } from './ReceiptProofUploader';
 
 interface CheckoutModalProps {
   itemTitle: string;
-  itemType: 'course' | 'book';
+  itemType: 'course' | 'book' | 'virtual_room' | 'virtual_room_fee' | 'virtual_room_class_fee';
   sellerName: string;
   priceKz: number;
   onConfirm: (
@@ -62,8 +62,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [proofUrl, setProofUrl] = useState('');
   const [proofFileName, setProofFileName] = useState('');
 
-  const commission = Math.round(priceKz * 0.2);
-  const net = priceKz - commission;
+  const isPlatformFee =
+    itemType === 'virtual_room_fee' || itemType === 'virtual_room_class_fee';
+  const commission = isPlatformFee ? priceKz : Math.round(priceKz * 0.2);
+  const net = isPlatformFee ? 0 : priceKz - commission;
   const isWalletSelected = method === WALLET_PAYMENT_METHOD;
 
   useEffect(() => {
@@ -179,7 +181,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <div className="flex items-center gap-2 text-sm sm:text-base font-semibold text-slate-900 truncate">
               <CreditCard className="w-4 h-4 sm:w-5 sm:h-5 text-[#0F766E] shrink-0" />
               <span className="truncate">
-                {itemType === 'course' ? 'Inscrição e Compra de Curso' : 'Compra de Livro'}
+                {itemType === 'course'
+                  ? 'Inscrição e Compra de Curso'
+                  : itemType === 'virtual_room'
+                  ? 'Pacote Avançado — Sala Virtual'
+                  : itemType === 'virtual_room_fee'
+                  ? 'Ativar Pacote da Sala Virtual (Formador)'
+                  : itemType === 'virtual_room_class_fee'
+                  ? 'Pagar 1 Aula Ao Vivo (Formador)'
+                  : 'Compra de Livro'}
               </span>
             </div>
           </div>
@@ -197,16 +207,31 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         <form onSubmit={handleSubmit} className="p-6 space-y-5 overflow-y-auto">
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
             <p className="text-xs text-slate-500">
-              {itemType === 'course' ? 'Curso selecionado' : 'Livro selecionado'} · {sellerName}
+              {itemType === 'course'
+                ? 'Curso selecionado'
+                : itemType === 'virtual_room'
+                ? 'Lugar na Sala Virtual (Aprofundamento Ao Vivo, Áudio, Vídeo e Chat Único)'
+                : itemType === 'virtual_room_fee'
+                ? 'Pacote de Sala Virtual para Formador (ativa a sala para inscrições)'
+                : itemType === 'virtual_room_class_fee'
+                ? 'Crédito de 1 Aula Ao Vivo na Sala Virtual (debitado ao iniciar a aula)'
+                : 'Livro selecionado'}{' '}
+              · {sellerName}
             </p>
             <p className="text-base font-semibold text-slate-900">{itemTitle}</p>
             <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-sm">
               <span className="text-slate-600">Total a pagar</span>
               <span className="text-lg font-bold text-[#0F766E] tabular-nums">{formatKz(priceKz)}</span>
             </div>
-            <p className="text-xs text-slate-500 tabular-nums">
-              Repartição transparente: 80% ({formatKz(net)}) para o autor/formador · 20% ({formatKz(commission)}) comissão KLASSORA.
-            </p>
+            {isPlatformFee ? (
+              <p className="text-xs text-slate-500 tabular-nums">
+                Taxa de serviço KLASSORA: 100% ({formatKz(priceKz)}) revertida para a plataforma para infraestrutura da Sala Virtual.
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500 tabular-nums">
+                Repartição transparente: 80% ({formatKz(net)}) para o autor/formador · 20% ({formatKz(commission)}) comissão KLASSORA.
+              </p>
+            )}
           </div>
 
           {/* Wallet Balance Option Card */}
@@ -393,7 +418,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           )}
 
           <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
-            <strong>Liberação após aprovação:</strong> Qualquer vídeo-aula, curso ou livro comprado na plataforma só é disponibilizado na sua conta após a validação do pagamento e aprovação pelo <strong>Administrador Principal</strong>.
+            <strong>Liberação após aprovação:</strong>{' '}
+            {isPlatformFee
+              ? 'O pacote ou crédito de aula ao vivo na Sala Virtual só fica ativo na sua conta após a validação do pagamento e aprovação pelo '
+              : 'Qualquer vídeo-aula, curso, livro ou entrada em sala virtual comprada na plataforma só é disponibilizada na sua conta após a validação do pagamento e aprovação pelo '}
+            <strong>Administrador Principal</strong>.
           </div>
 
           {error && (

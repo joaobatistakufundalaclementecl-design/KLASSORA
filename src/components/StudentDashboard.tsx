@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowDownCircle, Award, BookOpen, GraduationCap, Receipt, TrendingUp, User as UserIcon, UserPlus, Video, Wallet } from 'lucide-react';
+import { ArrowDownCircle, Award, BookOpen, GraduationCap, Radio, Receipt, TrendingUp, User as UserIcon, UserPlus, Video, Wallet } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import { Certificate } from '../types';
 import { formatDatePt, formatKz, getCourseTotalLessons } from '../utils/format';
@@ -12,6 +12,8 @@ interface StudentDashboardProps {
   onOpenCourse: (courseId: string) => void;
   onBrowseCourses: () => void;
   onBrowseBooks?: () => void;
+  onBrowseVirtualRooms?: () => void;
+  onOpenVirtualRoom?: (roomId: string) => void;
   onSwitchToInstructor?: () => void;
 }
 
@@ -19,10 +21,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   onOpenCourse,
   onBrowseCourses,
   onBrowseBooks,
+  onBrowseVirtualRooms,
+  onOpenVirtualRoom,
   onSwitchToInstructor,
 }) => {
   const { state, currentUser, updateProfile, getCreatorFinancials } = usePlatform();
-  const [tab, setTab] = useState<'courses' | 'certificates' | 'purchases' | 'wallet' | 'extra_yields' | 'invite' | 'profile'>('courses');
+  const [tab, setTab] = useState<'courses' | 'virtual_rooms' | 'certificates' | 'purchases' | 'wallet' | 'extra_yields' | 'invite' | 'profile'>('courses');
   const [walletInitialSection, setWalletInitialSection] = useState<'deposit' | 'withdraw'>('deposit');
   const [selectedCert, setSelectedCert] = useState<Certificate | null>(null);
 
@@ -36,6 +40,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const myEnrollments = state.enrollments.filter((e) => e.studentId === currentUser.id);
   const myCertificates = state.certificates.filter((c) => c.studentId === currentUser.id);
   const myOrders = state.orders.filter((o) => o.buyerId === currentUser.id);
+  const myRoomAccess = state.virtualRoomAccess.filter((a) => a.studentId === currentUser.id);
+  const myPendingRoomOrders = myOrders.filter(
+    (o) => o.itemType === 'virtual_room' && o.status === 'pending_verification'
+  );
   const myCreatedCoursesCount = state.courses.filter((c) => c.instructorId === currentUser.id).length;
   const myCreatedBooksCount = state.books.filter((b) => b.sellerId === currentUser.id).length;
   const myCreatorItemsCount = myCreatedCoursesCount + myCreatedBooksCount;
@@ -121,6 +129,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               <span>Ver Livros</span>
             </button>
           )}
+          {onBrowseVirtualRooms && (
+            <button
+              type="button"
+              onClick={onBrowseVirtualRooms}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] text-sm font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Radio className="w-4 h-4 text-[#0F766E]" />
+              <span>Salas Virtuais</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -184,6 +202,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         {(
           [
             { id: 'courses', label: 'Cursos e Progresso', icon: GraduationCap },
+            { id: 'virtual_rooms', label: `Salas Virtuais (${myRoomAccess.length})`, icon: Radio },
             { id: 'certificates', label: 'Certificados', icon: Award },
             { id: 'purchases', label: 'Histórico de Compras', icon: Receipt },
             { id: 'wallet', label: 'Depósito e Levantamento', icon: Wallet },
@@ -283,6 +302,125 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         </div>
       )}
 
+      {tab === 'virtual_rooms' && (
+        <div className="space-y-5">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-slate-900">
+                Minhas Salas Virtuais (Pacote Avançado)
+              </h2>
+              <p className="text-xs text-slate-600">
+                Salas pagas com áudio, vídeo e chat único direto com o formador. O acesso é libertado após aprovação do pagamento pelo Administrador Principal.
+              </p>
+            </div>
+            {onBrowseVirtualRooms && (
+              <button
+                type="button"
+                onClick={onBrowseVirtualRooms}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Radio className="w-4 h-4" />
+                <span>Explorar Salas Virtuais</span>
+              </button>
+            )}
+          </div>
+
+          {myPendingRoomOrders.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2">
+              <p className="text-xs font-bold text-amber-900">
+                Pagamentos de Sala Virtual a aguardar aprovação do Administrador Principal ({myPendingRoomOrders.length})
+              </p>
+              <div className="space-y-1.5">
+                {myPendingRoomOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 bg-white/80 border border-amber-200 rounded-lg px-3 py-2"
+                  >
+                    <span className="font-semibold">{ord.itemTitle}</span>
+                    <span className="font-mono tabular-nums">
+                      {ord.paymentReference} · {formatKz(ord.grossAmountKz)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {myRoomAccess.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+              <p className="text-base font-semibold text-slate-900">
+                Ainda não tem acesso a nenhuma Sala Virtual
+              </p>
+              <p className="text-sm text-slate-600">
+                Adquira um pacote avançado de Sala Virtual para debater em tempo real com áudio, vídeo e chat partilhado com o formador.
+              </p>
+              {onBrowseVirtualRooms && (
+                <button
+                  type="button"
+                  onClick={onBrowseVirtualRooms}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                >
+                  Ver Salas Virtuais Disponíveis
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {myRoomAccess.map((access) => {
+                const room = state.virtualRooms.find((r) => r.id === access.roomId);
+                const matchingOrder = myOrders.find(
+                  (o) => o.itemType === 'virtual_room' && o.itemId === access.roomId
+                );
+                const title =
+                  room?.title || matchingOrder?.itemTitle || 'Sala Virtual (Pacote Avançado)';
+                const isLive = Boolean(room?.isLive);
+                return (
+                  <div
+                    key={access.id}
+                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-500">
+                          {room?.category || 'Pacote Avançado'}
+                        </span>
+                        {isLive ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded font-bold text-[11px] bg-red-50 text-red-700 border border-red-200">
+                            <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-pulse" />
+                            AO VIVO
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-[#0F766E]">
+                            Acesso Liberado
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+                      <p className="text-xs text-slate-500">
+                        Formador: {room?.instructorName || 'Formador KLASSORA'}
+                        {room?.scheduleLabel ? ` · ${room.scheduleLabel}` : ''}
+                      </p>
+                      {room?.description && (
+                        <p className="text-xs text-slate-600 line-clamp-2">{room.description}</p>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenVirtualRoom?.(access.roomId)}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2.5 min-h-[40px] text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                    >
+                      <Radio className="w-4 h-4" />
+                      <span>Entrar na Sala Virtual</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'certificates' && (
         <div className="space-y-4">
           {myCertificates.length === 0 ? (
@@ -356,7 +494,15 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         </td>
                         <td className="py-3 px-4 font-medium text-slate-900">{ord.itemTitle}</td>
                         <td className="py-3 px-4 text-xs text-slate-600">
-                          {ord.itemType === 'course' ? 'Curso' : 'Livro'}
+                          {ord.itemType === 'course'
+                            ? 'Curso'
+                            : ord.itemType === 'virtual_room'
+                            ? 'Sala Virtual'
+                            : ord.itemType === 'virtual_room_fee'
+                            ? 'Pacote Sala Virtual'
+                            : ord.itemType === 'virtual_room_class_fee'
+                            ? 'Taxa Aula Ao Vivo'
+                            : 'Livro'}
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600">{ord.paymentMethod}</td>
                         <td className="py-3 px-4 text-xs">

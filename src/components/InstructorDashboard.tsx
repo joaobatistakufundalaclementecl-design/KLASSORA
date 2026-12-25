@@ -7,7 +7,12 @@ import {
   CheckCircle2,
   DollarSign,
   GraduationCap,
+  Image as ImageIcon,
+  Layers,
+  MessageSquare,
+  Pencil,
   Plus,
+  Radio,
   Search,
   ShoppingBag,
   Trash2,
@@ -16,10 +21,17 @@ import {
   Users,
   Video,
   Wallet,
+  X,
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
-import { BOOK_CATEGORIES, COURSE_CATEGORIES, GENERATED_IMAGES } from '../data/seedData';
-import { Book, Certificate, Course, Lesson } from '../types';
+import {
+  BOOK_CATEGORIES,
+  COURSE_CATEGORIES,
+  DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ,
+  DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ,
+  GENERATED_IMAGES,
+} from '../data/seedData';
+import { Book, Certificate, Course, Lesson, VirtualRoom } from '../types';
 import {
   formatDatePt,
   formatKz,
@@ -28,15 +40,18 @@ import {
 } from '../utils/format';
 import { CertificateModal } from './CertificateModal';
 import { CheckoutModal } from './CheckoutModal';
+import { CourseQuestionsPanel } from './CourseQuestionsPanel';
 import { ExtraYieldsPanel } from './ExtraYieldsPanel';
 import { InviteFriendCard } from './InviteFriendCard';
 import { LessonMediaUploader } from './LessonMediaUploader';
 import { SmartImage } from './SmartImage';
 import { WalletPhase2Card } from './WalletPhase2Card';
+import { compressCoverImage, VideoSplitPart } from '../utils/mediaStorage';
 
 export type InstructorDashboardTab =
   | 'courses'
   | 'books'
+  | 'virtual_rooms'
   | 'marketplace'
   | 'students'
   | 'finance'
@@ -51,6 +66,8 @@ interface InstructorDashboardProps {
   onOpenCourse: (courseId: string) => void;
   onBrowseCourses?: () => void;
   onBrowseBooks?: () => void;
+  onBrowseVirtualRooms?: () => void;
+  onOpenVirtualRoom?: (roomId: string) => void;
   onSwitchToStudent?: () => void;
 }
 
@@ -59,6 +76,8 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
   onOpenCourse,
   onBrowseCourses,
   onBrowseBooks,
+  onBrowseVirtualRooms,
+  onOpenVirtualRoom,
   onSwitchToStudent,
 }) => {
   const {
@@ -69,11 +88,19 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
     setCourseStatus,
     addModuleToCourse,
     addLessonToModule,
+    addLessonsBatchToModule,
     updateLessonInModule,
     deleteLessonFromModule,
     createBook,
     setBookStatus,
     deleteBook,
+    createVirtualRoom,
+    payVirtualRoomPackageFee,
+    payVirtualRoomClassFee,
+    updateVirtualRoomPrice,
+    toggleVirtualRoomLive,
+    deleteVirtualRoom,
+    platformStatus,
     purchaseBook,
     isEnrolled,
     hasPurchasedBook,
@@ -112,9 +139,11 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
   const [cLessonNotes, setCLessonNotes] = useState('Material introdutório da primeira aula.');
   const [cLessonMaterialUrl, setCLessonMaterialUrl] = useState('');
   const [cLessonMaterialFileName, setCLessonMaterialFileName] = useState('');
+  const [cSplitParts, setCSplitParts] = useState<VideoSplitPart[]>([]);
 
   // Course editing / module management
   const [managingCourseId, setManagingCourseId] = useState<string | null>(null);
+  const [managingSubTab, setManagingSubTab] = useState<'lessons' | 'questions'>('lessons');
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [newModTitle, setNewModTitle] = useState('');
   const [targetModId, setTargetModId] = useState('');
@@ -126,12 +155,25 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
   const [newLessonSummary, setNewLessonSummary] = useState('');
   const [newLessonMaterialUrl, setNewLessonMaterialUrl] = useState('');
   const [newLessonMaterialFileName, setNewLessonMaterialFileName] = useState('');
+  const [newLessonSplitParts, setNewLessonSplitParts] = useState<VideoSplitPart[]>([]);
 
   const [editingLesson, setEditingLesson] = useState<{
     moduleId: string;
     lesson: Lesson;
   } | null>(null);
+  const [editLessonSplitParts, setEditLessonSplitParts] = useState<VideoSplitPart[]>([]);
   const [mediaUploadBusy, setMediaUploadBusy] = useState(false);
+  const [coverBusy, setCoverBusy] = useState(false);
+  const [publishReceipt, setPublishReceipt] = useState<{
+    title: string;
+    moduleName: string;
+    partsCount: number;
+    hasVideo: boolean;
+    materialFileName?: string;
+    time: string;
+  } | null>(null);
+  const [editingRoomPriceId, setEditingRoomPriceId] = useState<string | null>(null);
+  const [editingRoomPriceValue, setEditingRoomPriceValue] = useState('');
 
   // New Book Form State
   const [showNewBook, setShowNewBook] = useState(false);
@@ -144,10 +186,25 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
   const [bDesc, setBDesc] = useState('');
   const [bImage, setBImage] = useState(GENERATED_IMAGES.bookGreen);
 
+  // New Virtual Room Form State
+  const [showNewRoom, setShowNewRoom] = useState(false);
+  const [vrTitle, setVrTitle] = useState('');
+  const [vrCategory, setVrCategory] = useState(COURSE_CATEGORIES[0]);
+  const [vrPrice, setVrPrice] = useState('15000');
+  const [vrSchedule, setVrSchedule] = useState('Sábados às 18:00 (Hora de Angola)');
+  const [vrCourseId, setVrCourseId] = useState('');
+  const [vrDesc, setVrDesc] = useState('');
+  const [vrBusy, setVrBusy] = useState(false);
+  const [vrCheckout, setVrCheckout] = useState<{
+    room: VirtualRoom;
+    mode: 'package' | 'class';
+  } | null>(null);
+
   if (!currentUser) return null;
 
   const myCourses = state.courses.filter((c) => c.instructorId === currentUser.id);
   const myBooks = state.books.filter((b) => b.sellerId === currentUser.id);
+  const myVirtualRooms = state.virtualRooms.filter((r) => r.instructorId === currentUser.id);
   const myOrders = state.orders.filter((o) => o.sellerId === currentUser.id);
   const myWarnings = state.warnings.filter((w) => w.instructorId === currentUser.id);
   const myPayouts = state.payouts.filter((p) => p.recipientId === currentUser.id);
@@ -171,20 +228,42 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
     window.setTimeout(() => setFeedback(null), 4500);
   };
 
-  const handleImageFileUpload = (
+  const handleImageFileUpload = async (
     file: File | undefined,
     setter: (val: string) => void
   ) => {
     if (!file) return;
-    if (file.size > 400_000) {
-      showNotice('A imagem deve ter no máximo 400 KB para armazenamento local rápido.');
-      return;
+    setCoverBusy(true);
+    try {
+      const compressed = await compressCoverImage(file);
+      setter(compressed);
+      showNotice('✓ Capa do curso carregada com sucesso!');
+    } catch (err) {
+      showNotice(
+        err instanceof Error ? err.message : 'Não foi possível carregar a imagem de capa.'
+      );
+    } finally {
+      setCoverBusy(false);
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setter(reader.result);
-    };
-    reader.readAsDataURL(file);
+  };
+
+  const buildSplitLessons = (
+    baseTitle: string,
+    baseLesson: Omit<Lesson, 'id'>,
+    parts: VideoSplitPart[]
+  ): Omit<Lesson, 'id'>[] => {
+    if (parts.length <= 1 || !baseLesson.videoUrl || baseLesson.videoUrl.startsWith('builtin://')) {
+      return [{ ...baseLesson, title: baseTitle }];
+    }
+    return parts.map((p) => ({
+      ...baseLesson,
+      title: `${baseTitle} — Parte ${p.partNumber} de ${p.totalParts}`,
+      durationMinutes: p.durationMinutes,
+      videoPartNumber: p.partNumber,
+      videoTotalParts: p.totalParts,
+      videoStartSeconds: p.startSeconds,
+      videoEndSeconds: p.endSeconds,
+    }));
   };
 
   const handleCreateCourse = async (e: React.FormEvent) => {
@@ -193,6 +272,18 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
       showNotice('Aguarde o envio do vídeo ou material concluir antes de guardar o curso.');
       return;
     }
+    const baseLesson: Omit<Lesson, 'id'> = {
+      title: cLessonTitle,
+      durationMinutes: Number(cLessonMins) || 15,
+      videoUrl: cLessonVideo || 'builtin://pending',
+      videoFileName: cLessonVideoFileName || undefined,
+      videoSourceType: cLessonVideo ? cLessonVideoSource : 'builtin',
+      materialSummary: cLessonNotes,
+      materialUrl: cLessonMaterialUrl || undefined,
+      materialFileName: cLessonMaterialFileName || undefined,
+    };
+    const initialLessons = buildSplitLessons(cLessonTitle, baseLesson, cSplitParts);
+    const hasUploadedVideo = Boolean(cLessonVideo && !cLessonVideo.startsWith('builtin://'));
     const res = await createCourse({
       title: cTitle,
       category: cCategory,
@@ -200,19 +291,19 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
       priceKz: Number(cPrice),
       imageUrl: cImage,
       initialModuleTitle: cModTitle,
-      initialLesson: {
-        title: cLessonTitle,
-        durationMinutes: Number(cLessonMins) || 15,
-        videoUrl: cLessonVideo || 'builtin://pending',
-        videoFileName: cLessonVideoFileName || undefined,
-        videoSourceType: cLessonVideo ? cLessonVideoSource : 'builtin',
-        materialSummary: cLessonNotes,
-        materialUrl: cLessonMaterialUrl || undefined,
-        materialFileName: cLessonMaterialFileName || undefined,
-      },
+      initialLesson: initialLessons[0],
+      initialLessons,
     });
     showNotice(res.message);
     if (res.ok) {
+      setPublishReceipt({
+        title: cLessonTitle || cTitle,
+        moduleName: cModTitle || 'Módulo 1',
+        partsCount: initialLessons.length,
+        hasVideo: hasUploadedVideo,
+        materialFileName: cLessonMaterialFileName || undefined,
+        time: new Date().toLocaleTimeString('pt-AO', { hour: '2-digit', minute: '2-digit' }),
+      });
       setShowNewCourse(false);
       setCTitle('');
       setCDesc('');
@@ -221,8 +312,10 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
       setCLessonVideoSource('builtin');
       setCLessonMaterialUrl('');
       setCLessonMaterialFileName('');
+      setCSplitParts([]);
       if (res.courseId) {
         setManagingCourseId(res.courseId);
+        setManagingSubTab('lessons');
       }
     }
   };
@@ -244,6 +337,27 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
       setShowNewBook(false);
       setBTitle('');
       setBDesc('');
+    }
+  };
+
+  const handleCreateVirtualRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVrBusy(true);
+    const res = await createVirtualRoom({
+      title: vrTitle,
+      category: vrCategory,
+      description: vrDesc,
+      priceKz: Number(vrPrice),
+      scheduleLabel: vrSchedule,
+      courseId: vrCourseId || undefined,
+    });
+    setVrBusy(false);
+    showNotice(res.message);
+    if (res.ok) {
+      setShowNewRoom(false);
+      setVrTitle('');
+      setVrDesc('');
+      setVrCourseId('');
     }
   };
 
@@ -339,6 +453,17 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
           >
             <BookOpen className="w-4 h-4" />
             <span>Publicar Livro</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('virtual_rooms');
+              setShowNewRoom(true);
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[40px] text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Radio className="w-4 h-4 text-[#0F766E]" />
+            <span>Nova Sala Virtual</span>
           </button>
         </div>
       </div>
@@ -437,6 +562,16 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
         >
           <BookOpen className="w-4 h-4" />
           <span>Meus Livros ({myBooks.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('virtual_rooms')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer ${
+            tab === 'virtual_rooms' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          <Radio className="w-4 h-4" />
+          <span>Salas Virtuais ({myVirtualRooms.length})</span>
         </button>
         <button
           type="button"
@@ -568,44 +703,80 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Categoria</label>
-                  <select
-                    value={cCategory}
-                    onChange={(e) => setCCategory(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                  >
-                    {COURSE_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Imagem de Capa (Escolher ou carregar ficheiro)
-                  </label>
-                  <div className="flex gap-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Categoria</label>
                     <select
-                      value={cImage}
-                      onChange={(e) => setCImage(e.target.value)}
-                      className="flex-1 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                      value={cCategory}
+                      onChange={(e) => setCCategory(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
                     >
-                      <option value={GENERATED_IMAGES.courseTech}>Capa Tecnologia</option>
-                      <option value={GENERATED_IMAGES.courseFinance}>Capa Negócios & Finanças</option>
-                      <option value={GENERATED_IMAGES.courseDesign}>Capa Design & Criatividade</option>
+                      {COURSE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
                     </select>
-                    <label className="px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap">
-                      Carregar
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handleImageFileUpload(e.target.files?.[0], setCImage)}
-                      />
+                  </div>
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Capa do Curso (quadro visível quando os alunos pesquisam)
                     </label>
+                    <div className="flex flex-wrap gap-2">
+                      <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer whitespace-nowrap shadow-xs">
+                        <ImageIcon className="w-4 h-4" />
+                        <span>{coverBusy ? 'A otimizar capa...' : 'Capa'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            void handleImageFileUpload(e.target.files?.[0], setCImage);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <select
+                        value={cImage}
+                        onChange={(e) => setCImage(e.target.value)}
+                        className="flex-1 min-w-[160px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value={GENERATED_IMAGES.courseTech}>Capa Tecnologia</option>
+                        <option value={GENERATED_IMAGES.courseFinance}>Capa Negócios & Finanças</option>
+                        <option value={GENERATED_IMAGES.courseDesign}>Capa Design & Criatividade</option>
+                        {!Object.values(GENERATED_IMAGES).includes(cImage) && (
+                          <option value={cImage}>Capa Personalizada Carregada</option>
+                        )}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Cover Preview Card */}
+                <div className="border border-slate-200 rounded-xl bg-slate-50 p-3 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-600">
+                    Pré-visualização da Capa na Pesquisa dos Alunos
+                  </p>
+                  <div className="bg-white border border-slate-200 rounded-lg overflow-hidden max-w-xs">
+                    <div className="aspect-[16/9] bg-slate-200 overflow-hidden">
+                      <SmartImage
+                        src={cImage}
+                        alt={cTitle || 'Capa do curso'}
+                        title={cTitle || 'Capa do curso'}
+                        kind="course"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="p-2.5 space-y-0.5">
+                      <p className="text-[10px] font-medium text-[#0F766E]">{cCategory}</p>
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {cTitle || 'Título do seu curso aparecerá aqui'}
+                      </p>
+                      <p className="text-xs font-bold text-slate-700 tabular-nums">
+                        {formatKz(Number(cPrice) || 0)}
+                      </p>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -674,6 +845,7 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                   materialFileName={cLessonMaterialFileName}
                   materialSummary={cLessonNotes}
                   onUploadingStateChange={setMediaUploadBusy}
+                  onSplitPlanChange={setCSplitParts}
                   onChange={(patch) => {
                     if (patch.videoUrl !== undefined) setCLessonVideo(patch.videoUrl);
                     if (patch.videoFileName !== undefined) setCLessonVideoFileName(patch.videoFileName);
@@ -735,16 +907,60 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                   />
                 </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Descrição</label>
-                <textarea
-                  rows={2}
-                  value={editingCourse.description}
-                  onChange={(e) =>
-                    setEditingCourse({ ...editingCourse, description: e.target.value })
-                  }
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Descrição</label>
+                    <textarea
+                      rows={3}
+                      value={editingCourse.description}
+                      onChange={(e) =>
+                        setEditingCourse({ ...editingCourse, description: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer whitespace-nowrap">
+                      <ImageIcon className="w-4 h-4" />
+                      <span>{coverBusy ? 'A otimizar capa...' : 'Capa'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handleImageFileUpload(e.target.files?.[0], (url) =>
+                            setEditingCourse((prev) => (prev ? { ...prev, imageUrl: url } : null))
+                          );
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <select
+                      value={editingCourse.imageUrl}
+                      onChange={(e) =>
+                        setEditingCourse({ ...editingCourse, imageUrl: e.target.value })
+                      }
+                      className="flex-1 min-w-[160px] px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value={GENERATED_IMAGES.courseTech}>Capa Tecnologia</option>
+                      <option value={GENERATED_IMAGES.courseFinance}>Capa Negócios & Finanças</option>
+                      <option value={GENERATED_IMAGES.courseDesign}>Capa Design & Criatividade</option>
+                      {!Object.values(GENERATED_IMAGES).includes(editingCourse.imageUrl) && (
+                        <option value={editingCourse.imageUrl}>Capa Personalizada</option>
+                      )}
+                    </select>
+                  </div>
+                </div>
+                <div className="aspect-[16/9] max-w-xs rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                  <SmartImage
+                    src={editingCourse.imageUrl}
+                    alt={editingCourse.title}
+                    title={editingCourse.title}
+                    kind="course"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
               </div>
               <div className="flex gap-2 justify-end">
                 <button
@@ -761,6 +977,7 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                       title: editingCourse.title,
                       priceKz: editingCourse.priceKz,
                       description: editingCourse.description,
+                      imageUrl: editingCourse.imageUrl,
                     });
                     showNotice(res.message);
                     setEditingCourse(null);
@@ -773,23 +990,158 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
             </div>
           )}
 
+          {/* Persistent Publication Confirmation Receipt */}
+          {publishReceipt && (
+            <div className="flex items-start justify-between gap-3 p-4 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950">
+              <div className="flex items-start gap-3">
+                <CheckCircle2 className="w-5 h-5 text-[#0F766E] shrink-0 mt-0.5" />
+                <div className="space-y-0.5 text-xs">
+                  <p className="text-sm font-bold text-emerald-900">
+                    ✓ Publicação confirmada com sucesso!
+                  </p>
+                  <p className="text-emerald-800">
+                    <strong>{publishReceipt.title}</strong> ({publishReceipt.moduleName}) ·{' '}
+                    {publishReceipt.hasVideo
+                      ? publishReceipt.partsCount > 1
+                        ? `Vídeo publicado em ${publishReceipt.partsCount} partes`
+                        : 'Vídeo publicado na plataforma'
+                      : 'Aula guardada (sem ficheiro de vídeo)'}
+                    {publishReceipt.materialFileName
+                      ? ` · Material adicionado: ${publishReceipt.materialFileName}`
+                      : ''}{' '}
+                    · às {publishReceipt.time}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPublishReceipt(null)}
+                className="text-emerald-700 hover:text-emerald-950 cursor-pointer shrink-0"
+                aria-label="Fechar confirmação"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {/* Manage Modules & Lessons Panel */}
           {managingCourse && (
             <div className="bg-white border border-slate-300 rounded-xl p-6 space-y-5">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
                 <div>
-                  <p className="text-xs text-[#0F766E] font-medium">Gestão de Aulas e Vídeos</p>
+                  <p className="text-xs text-[#0F766E] font-medium">
+                    Gestão de Aulas, Vídeos e Acompanhamento
+                  </p>
                   <h3 className="text-base font-bold text-slate-900">{managingCourse.title}</h3>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setManagingCourseId(null)}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-100 rounded-lg cursor-pointer"
-                >
-                  Concluir Gestão
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg bg-slate-100 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setManagingSubTab('lessons')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                        managingSubTab === 'lessons'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Aulas e Vídeos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setManagingSubTab('questions')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                        managingSubTab === 'questions'
+                          ? 'bg-white text-[#0F766E] shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Dúvidas & Alunos</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setManagingCourseId(null)}
+                    className="px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                  >
+                    Concluir Gestão
+                  </button>
+                </div>
               </div>
 
+              {managingSubTab === 'questions' ? (
+                <div className="space-y-5">
+                  {/* Enrolled students progress list for this course */}
+                  {(() => {
+                    const courseEnrolls = state.enrollments.filter(
+                      (enr) => enr.courseId === managingCourse.id
+                    );
+                    const totalCourseLessons = Math.max(
+                      1,
+                      getCourseTotalLessons(managingCourse.modules)
+                    );
+                    return (
+                      <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                            <Users className="w-4 h-4 text-[#0F766E]" />
+                            <span>
+                              Alunos Inscritos e Progresso ({courseEnrolls.length})
+                            </span>
+                          </h4>
+                        </div>
+                        {courseEnrolls.length === 0 ? (
+                          <p className="text-xs text-slate-500">
+                            Assim que um aluno comprar este curso, aparecerá aqui para
+                            acompanhamento direto.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {courseEnrolls.map((enr) => {
+                              const pct = Math.min(
+                                100,
+                                Math.round(
+                                  ((enr.completedLessonIds?.length || 0) / totalCourseLessons) * 100
+                                )
+                              );
+                              return (
+                                <div
+                                  key={enr.id}
+                                  className="p-3 rounded-lg bg-white border border-slate-200 space-y-1.5 text-xs"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-semibold text-slate-900 truncate">
+                                      {state.users.find((u) => u.id === enr.studentId)?.name ||
+                                        'Aluno Inscrito'}
+                                    </span>
+                                    <span className="font-mono font-bold text-[#0F766E] tabular-nums">
+                                      {pct}%
+                                    </span>
+                                  </div>
+                                  <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                    <div
+                                      className="h-full bg-[#0F766E] transition-all"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  <CourseQuestionsPanel
+                    courseId={managingCourse.id}
+                    instructorId={managingCourse.instructorId}
+                    mode="instructor"
+                  />
+                </div>
+              ) : (
+                <>
               {/* Add Module */}
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -879,6 +1231,7 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                           materialFileName={newLessonMaterialFileName}
                           materialSummary={newLessonSummary}
                           onUploadingStateChange={setMediaUploadBusy}
+                          onSplitPlanChange={setNewLessonSplitParts}
                           onChange={(patch) => {
                             if (patch.videoUrl !== undefined) setNewLessonVideo(patch.videoUrl);
                             if (patch.videoFileName !== undefined) setNewLessonVideoFileName(patch.videoFileName);
@@ -898,7 +1251,7 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                               showNotice('Indique o título da aula antes de guardar.');
                               return;
                             }
-                            const res = await addLessonToModule(managingCourse.id, mod.id, {
+                            const baseLesson: Omit<Lesson, 'id'> = {
                               title: newLessonTitle,
                               durationMinutes: Number(newLessonMins) || 15,
                               videoUrl: newLessonVideo || 'builtin://pending',
@@ -907,7 +1260,39 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                               materialSummary: newLessonSummary || 'Material de apoio da aula.',
                               materialUrl: newLessonMaterialUrl || undefined,
                               materialFileName: newLessonMaterialFileName || undefined,
-                            });
+                            };
+                            const lessonsToSave = buildSplitLessons(
+                              newLessonTitle,
+                              baseLesson,
+                              newLessonSplitParts
+                            );
+                            const res =
+                              lessonsToSave.length > 1
+                                ? await addLessonsBatchToModule(
+                                    managingCourse.id,
+                                    mod.id,
+                                    lessonsToSave
+                                  )
+                                : await addLessonToModule(
+                                    managingCourse.id,
+                                    mod.id,
+                                    lessonsToSave[0]
+                                  );
+                            if (res.ok) {
+                              setPublishReceipt({
+                                title: newLessonTitle,
+                                moduleName: mod.title,
+                                partsCount: lessonsToSave.length,
+                                hasVideo: Boolean(
+                                  newLessonVideo && !newLessonVideo.startsWith('builtin://')
+                                ),
+                                materialFileName: newLessonMaterialFileName || undefined,
+                                time: new Date().toLocaleTimeString('pt-AO', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                }),
+                              });
+                            }
                             setNewLessonTitle('');
                             setNewLessonMins('15');
                             setNewLessonVideo('');
@@ -916,12 +1301,17 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                             setNewLessonSummary('');
                             setNewLessonMaterialUrl('');
                             setNewLessonMaterialFileName('');
+                            setNewLessonSplitParts([]);
                             setTargetModId('');
                             showNotice(res.message);
                           }}
                           className="px-4 py-2.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
                         >
-                          {mediaUploadBusy ? 'A enviar ficheiros...' : 'Guardar Aula no Módulo'}
+                          {mediaUploadBusy
+                            ? 'A enviar ficheiros...'
+                            : newLessonSplitParts.length > 1
+                            ? `Publicar Aula em ${newLessonSplitParts.length} Partes`
+                            : 'Publicar Aula no Módulo'}
                         </button>
                       </div>
                     )}
@@ -936,8 +1326,26 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                         return (
                           <div key={l.id} className="py-2.5 space-y-3">
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                              <div className="space-y-0.5">
-                                <p className="text-slate-900 font-semibold">{l.title}</p>
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="text-slate-900 font-semibold">{l.title}</p>
+                                  {hasRealVideo && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-900">
+                                      <CheckCircle2 className="w-3 h-3 text-[#0F766E]" />
+                                      <span>
+                                        {l.videoTotalParts && l.videoTotalParts > 1
+                                          ? `Parte ${l.videoPartNumber || 1}/${l.videoTotalParts}`
+                                          : 'Vídeo Publicado'}
+                                      </span>
+                                    </span>
+                                  )}
+                                  {l.materialUrl && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-[10px] font-bold text-teal-900">
+                                      <Layers className="w-3 h-3 text-[#0F766E]" />
+                                      <span>Material Adicionado</span>
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-slate-500">
                                   {hasRealVideo
                                     ? `Vídeo na plataforma: ${l.videoFileName || 'Aula em vídeo carregada'}`
@@ -1034,6 +1442,7 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                                   materialFileName={editingLesson.lesson.materialFileName}
                                   materialSummary={editingLesson.lesson.materialSummary}
                                   onUploadingStateChange={setMediaUploadBusy}
+                                  onSplitPlanChange={setEditLessonSplitParts}
                                   onChange={(patch) =>
                                     setEditingLesson((prev) =>
                                       prev
@@ -1052,7 +1461,10 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                                 <div className="flex justify-end gap-2">
                                   <button
                                     type="button"
-                                    onClick={() => setEditingLesson(null)}
+                                    onClick={() => {
+                                      setEditingLesson(null);
+                                      setEditLessonSplitParts([]);
+                                    }}
                                     className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
                                   >
                                     Cancelar
@@ -1061,30 +1473,66 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                                     type="button"
                                     disabled={mediaUploadBusy}
                                     onClick={async () => {
+                                      const baseUpdate: Omit<Lesson, 'id'> = {
+                                        title: editingLesson.lesson.title,
+                                        durationMinutes: editingLesson.lesson.durationMinutes,
+                                        videoUrl: editingLesson.lesson.videoUrl || 'builtin://pending',
+                                        videoFileName: editingLesson.lesson.videoFileName,
+                                        videoSourceType: editingLesson.lesson.videoSourceType,
+                                        videoPartNumber: editingLesson.lesson.videoPartNumber,
+                                        videoTotalParts: editingLesson.lesson.videoTotalParts,
+                                        videoStartSeconds: editingLesson.lesson.videoStartSeconds,
+                                        videoEndSeconds: editingLesson.lesson.videoEndSeconds,
+                                        materialSummary: editingLesson.lesson.materialSummary,
+                                        materialUrl: editingLesson.lesson.materialUrl,
+                                        materialFileName: editingLesson.lesson.materialFileName,
+                                        materialDownloadLabel:
+                                          editingLesson.lesson.materialDownloadLabel,
+                                      };
+                                      const splitList = buildSplitLessons(
+                                        editingLesson.lesson.title.replace(/\s*—\s*Parte\s+\d+\s+de\s+\d+$/i, ''),
+                                        baseUpdate,
+                                        editLessonSplitParts
+                                      );
                                       const res = await updateLessonInModule(
                                         managingCourse.id,
                                         mod.id,
                                         editingLesson.lesson.id,
-                                        {
-                                          title: editingLesson.lesson.title,
-                                          durationMinutes: editingLesson.lesson.durationMinutes,
-                                          videoUrl: editingLesson.lesson.videoUrl || 'builtin://pending',
-                                          videoFileName: editingLesson.lesson.videoFileName,
-                                          videoSourceType: editingLesson.lesson.videoSourceType,
-                                          materialSummary: editingLesson.lesson.materialSummary,
-                                          materialUrl: editingLesson.lesson.materialUrl,
-                                          materialFileName: editingLesson.lesson.materialFileName,
-                                          materialDownloadLabel:
-                                            editingLesson.lesson.materialDownloadLabel,
-                                        }
+                                        splitList[0]
                                       );
-                                      if (res.ok) setEditingLesson(null);
+                                      if (res.ok && splitList.length > 1) {
+                                        await addLessonsBatchToModule(
+                                          managingCourse.id,
+                                          mod.id,
+                                          splitList.slice(1)
+                                        );
+                                      }
+                                      if (res.ok) {
+                                        setPublishReceipt({
+                                          title: editingLesson.lesson.title,
+                                          moduleName: mod.title,
+                                          partsCount: splitList.length,
+                                          hasVideo: Boolean(
+                                            baseUpdate.videoUrl &&
+                                              !baseUpdate.videoUrl.startsWith('builtin://')
+                                          ),
+                                          materialFileName: baseUpdate.materialFileName || undefined,
+                                          time: new Date().toLocaleTimeString('pt-AO', {
+                                            hour: '2-digit',
+                                            minute: '2-digit',
+                                          }),
+                                        });
+                                        setEditingLesson(null);
+                                        setEditLessonSplitParts([]);
+                                      }
                                       showNotice(res.message);
                                     }}
                                     className="px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
                                   >
                                     {mediaUploadBusy
                                       ? 'A enviar ficheiros...'
+                                      : editLessonSplitParts.length > 1
+                                      ? `Guardar e Publicar em ${editLessonSplitParts.length} Partes`
                                       : 'Guardar Vídeo e Material da Aula'}
                                   </button>
                                 </div>
@@ -1097,6 +1545,8 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                   </div>
                 ))}
               </div>
+                </>
+              )}
             </div>
           )}
 
@@ -1709,6 +2159,424 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
         </div>
       )}
 
+      {tab === 'virtual_rooms' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-slate-900">
+                Salas Virtuais Pagas (Pacote Avançado)
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                Modelo da Sala Virtual: o formador ativa o pacote da sala (
+                <strong>
+                  {formatKz(
+                    platformStatus.virtualRoomPackageFeeKz ?? DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ
+                  )}
+                </strong>
+                ) e paga cada aula dada ao vivo (
+                <strong>
+                  {formatKz(
+                    platformStatus.virtualRoomClassFeeKz ?? DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ
+                  )}
+                </strong>
+                /aula). Os alunos pagam o valor definido para entrar na sala; o formador recebe{' '}
+                <strong>80% líquido</strong> e a plataforma fica com <strong>20% comissão</strong>.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              {onBrowseVirtualRooms && (
+                <button
+                  type="button"
+                  onClick={onBrowseVirtualRooms}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Ver Catálogo Público
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowNewRoom((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{showNewRoom ? 'Fechar Formulário' : 'Criar Sala Virtual'}</span>
+              </button>
+            </div>
+          </div>
+
+          {showNewRoom && (
+            <form
+              onSubmit={handleCreateVirtualRoom}
+              className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <h3 className="text-base font-bold text-slate-900">Nova Sala Virtual Paga</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowNewRoom(false)}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Título da Sala Virtual
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={vrTitle}
+                    onChange={(e) => setVrTitle(e.target.value)}
+                    placeholder="Ex: Mentoria Avançada de Finanças e Fiscalidade"
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Preço do Pacote (Kz)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={500}
+                    value={vrPrice}
+                    onChange={(e) => setVrPrice(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Categoria
+                  </label>
+                  <select
+                    value={vrCategory}
+                    onChange={(e) => setVrCategory(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    {COURSE_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Horário / Frequência
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={vrSchedule}
+                    onChange={(e) => setVrSchedule(e.target.value)}
+                    placeholder="Ex: Quartas e Sábados às 19:00"
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Associar a um Curso (Opcional)
+                  </label>
+                  <select
+                    value={vrCourseId}
+                    onChange={(e) => setVrCourseId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="">Sem curso associado</option>
+                    {myCourses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Descrição e Regras do Debate
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={vrDesc}
+                  onChange={(e) => setVrDesc(e.target.value)}
+                  placeholder="Explique os temas abordados ao vivo, como funcionam as perguntas e o que os alunos ganham com este pacote avançado..."
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewRoom(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={vrBusy}
+                  className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  {vrBusy ? 'A submeter...' : 'Submeter Sala para Aprovação'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {myVirtualRooms.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+              <p className="text-base font-semibold text-slate-900">
+                Ainda não criou nenhuma Sala Virtual
+              </p>
+              <p className="text-xs text-slate-600 max-w-md mx-auto">
+                Ofereça sessões pagas de debate direto com áudio, vídeo e chat único com área dedicada do formador.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowNewRoom(true)}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+              >
+                Criar Primeira Sala Virtual
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {myVirtualRooms.map((room) => {
+                const enrolledCount = state.virtualRoomAccess.filter(
+                  (a) => a.roomId === room.id
+                ).length;
+                const isInstructorPaid = room.instructorPaid !== false;
+                const pkgFee =
+                  room.packageFeeKz ??
+                  platformStatus.virtualRoomPackageFeeKz ??
+                  DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ;
+                const classFee =
+                  room.perClassFeeKz ??
+                  platformStatus.virtualRoomClassFeeKz ??
+                  DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ;
+                const paidCredits = room.paidClassCredits ?? 0;
+                const classesConducted = room.classesConducted ?? 0;
+                const pkgPending =
+                  !isInstructorPaid && hasPendingOrder('virtual_room_fee', room.id);
+                const classPending = hasPendingOrder('virtual_room_class_fee', room.id);
+
+                const statusBadge =
+                  room.status === 'published'
+                    ? 'bg-emerald-50 text-[#0F766E] border-emerald-200'
+                    : room.status === 'pending_approval'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : room.status === 'rejected'
+                    ? 'bg-red-50 text-red-700 border-red-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200';
+                const statusLabel =
+                  room.status === 'published'
+                    ? 'Publicada'
+                    : room.status === 'pending_approval'
+                    ? 'Aguarda Ativação / Aprovação'
+                    : room.status === 'rejected'
+                    ? 'Rejeitada'
+                    : 'Arquivada';
+
+                return (
+                  <div
+                    key={room.id}
+                    className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border ${statusBadge}`}
+                        >
+                          {statusLabel}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                              isInstructorPaid
+                                ? 'bg-emerald-50 text-[#0F766E] border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {isInstructorPaid ? 'Pacote Formador Pago' : 'Pacote Pendente'}
+                          </span>
+                          {room.isLive && (
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-bold bg-red-50 text-red-700 border border-red-200">
+                              <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-pulse" />
+                              AO VIVO
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900">{room.title}</h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {room.category} · {room.scheduleLabel}
+                        </p>
+                      </div>
+
+                      <p className="text-xs text-slate-600 line-clamp-2">{room.description}</p>
+
+                      <div className="grid grid-cols-3 gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                        <div>
+                          <p className="text-[10px] text-slate-500">Valor Aluno</p>
+                          <p className="font-bold text-[#0F766E] tabular-nums">
+                            {formatKz(room.priceKz)}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Créditos de Aula</p>
+                          <p className="font-bold text-slate-900 tabular-nums">{paidCredits}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Aulas Dadas</p>
+                          <p className="font-bold text-slate-900 tabular-nums">
+                            {classesConducted}
+                          </p>
+                        </div>
+                      </div>
+
+                      {editingRoomPriceId === room.id ? (
+                        <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                          <label className="text-[11px] font-semibold text-emerald-950">
+                            Novo preço (Kz):
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={editingRoomPriceValue}
+                            onChange={(e) => setEditingRoomPriceValue(e.target.value)}
+                            className="w-28 px-2 py-1 text-xs font-mono bg-white border border-emerald-300 rounded-md"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await updateVirtualRoomPrice(
+                                room.id,
+                                Number(editingRoomPriceValue)
+                              );
+                              showNotice(res.message);
+                              if (res.ok) setEditingRoomPriceId(null);
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-md cursor-pointer"
+                          >
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingRoomPriceId(null)}
+                            className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:underline cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 tabular-nums">
+                          <span>
+                            <strong>{enrolledCount}</strong> aluno(s) inscrito(s) · Recebe 80% (
+                            {formatKz(Math.round(room.priceKz * 0.8))}) por aluno
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingRoomPriceId(room.id);
+                              setEditingRoomPriceValue(String(room.priceKz));
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Alterar Preço</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {pkgPending && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900">
+                          Pagamento do pacote submetido · Aguarda aprovação do Administrador Principal.
+                        </div>
+                      )}
+                      {classPending && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900">
+                          Pagamento de aula ao vivo submetido · Aguarda aprovação para adicionar +1 crédito.
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                      {!isInstructorPaid && !pkgPending && (
+                        <button
+                          type="button"
+                          onClick={() => setVrCheckout({ room, mode: 'package' })}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg cursor-pointer"
+                        >
+                          <span>Pagar Pacote ({formatKz(pkgFee)})</span>
+                        </button>
+                      )}
+
+                      {isInstructorPaid && (
+                        <button
+                          type="button"
+                          onClick={() => setVrCheckout({ room, mode: 'class' })}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                        >
+                          <span>+1 Aula Ao Vivo ({formatKz(classFee)})</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenVirtualRoom?.(room.id)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        <span>Entrar na Sala</span>
+                      </button>
+
+                      {room.status === 'published' && isInstructorPaid && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await toggleVirtualRoomLive(room.id, !room.isLive);
+                            showNotice(res.message);
+                          }}
+                          className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                            room.isLive
+                              ? 'text-red-700 bg-red-50 border-red-200 hover:bg-red-100'
+                              : 'text-slate-800 bg-white border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {room.isLive ? 'Encerrar Aula' : 'Iniciar Aula (1 crédito)'}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await deleteVirtualRoom(room.id);
+                          showNotice(res.message);
+                        }}
+                        aria-label="Remover sala virtual"
+                        className="ml-auto p-2 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'marketplace' && (
         <div className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -1987,6 +2855,38 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
             return res;
           }}
           onClose={() => setCheckoutBook(null)}
+        />
+      )}
+
+      {vrCheckout && (
+        <CheckoutModal
+          itemTitle={
+            vrCheckout.mode === 'package'
+              ? `Ativação de Pacote: ${vrCheckout.room.title}`
+              : `1 Aula Ao Vivo: ${vrCheckout.room.title}`
+          }
+          itemType={vrCheckout.mode === 'package' ? 'virtual_room_fee' : 'virtual_room_class_fee'}
+          sellerName="KLASSORA (Taxa de Plataforma)"
+          priceKz={
+            vrCheckout.mode === 'package'
+              ? vrCheckout.room.packageFeeKz ??
+                platformStatus.virtualRoomPackageFeeKz ??
+                DEFAULT_VIRTUAL_ROOM_PACKAGE_FEE_KZ
+              : vrCheckout.room.perClassFeeKz ??
+                platformStatus.virtualRoomClassFeeKz ??
+                DEFAULT_VIRTUAL_ROOM_CLASS_FEE_KZ
+          }
+          onConfirm={async (method, ref, proof) => {
+            const res =
+              vrCheckout.mode === 'package'
+                ? await payVirtualRoomPackageFee(vrCheckout.room.id, method, ref, proof)
+                : await payVirtualRoomClassFee(vrCheckout.room.id, method, ref, proof);
+            if (res.ok) {
+              showNotice(res.message);
+            }
+            return res;
+          }}
+          onClose={() => setVrCheckout(null)}
         />
       )}
 

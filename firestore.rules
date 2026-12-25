@@ -15,6 +15,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidAccessId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -195,14 +199,26 @@ service cloud.firestore {
         && data.buyerName is string && data.buyerName.size() >= 2 && data.buyerName.size() <= 120
         && isValidId(data.sellerId)
         && data.sellerName is string && data.sellerName.size() >= 2 && data.sellerName.size() <= 120
-        && data.itemType in ['course', 'book']
+        && data.itemType in ['course', 'book', 'virtual_room', 'virtual_room_fee', 'virtual_room_class_fee']
         && isValidId(data.itemId)
         && data.itemTitle is string && data.itemTitle.size() >= 2 && data.itemTitle.size() <= 200
         && data.grossAmountKz is number && data.grossAmountKz >= 0
         && data.platformCommissionKz is number && data.platformCommissionKz >= 0
         && data.sellerNetKz is number && data.sellerNetKz >= 0
         && (data.platformCommissionKz + data.sellerNetKz) == data.grossAmountKz
-        && (data.grossAmountKz == 0 || (data.platformCommissionKz >= (data.grossAmountKz * 0.19) && data.platformCommissionKz <= (data.grossAmountKz * 0.21)))
+        && (
+          (
+            data.itemType in ['virtual_room_fee', 'virtual_room_class_fee']
+            && data.sellerId == 'KLASSORA'
+            && data.sellerNetKz == 0
+            && data.platformCommissionKz == data.grossAmountKz
+            && data.grossAmountKz >= 500
+          )
+          || (
+            data.itemType in ['course', 'book', 'virtual_room']
+            && (data.grossAmountKz == 0 || (data.platformCommissionKz >= (data.grossAmountKz * 0.19) && data.platformCommissionKz <= (data.grossAmountKz * 0.21)))
+          )
+        )
         && data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 120
         && data.paymentReference is string && data.paymentReference.size() >= 2 && data.paymentReference.size() <= 80
         && (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 500))
@@ -559,7 +575,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'isNeutralized', 'neutralizedReason', 'neutralizedById',
           'neutralizedByName', 'neutralizedAt', 'reactivatedByName',
-          'reactivatedAt', 'extraYieldsEnabled', 'extraYieldsPausedReason', 'updatedAt'
+          'reactivatedAt', 'extraYieldsEnabled', 'extraYieldsPausedReason',
+          'virtualRoomPackageFeeKz', 'virtualRoomClassFeeKz', 'updatedAt'
         ])
         && data.id == 'global'
         && data.isNeutralized is bool
@@ -571,6 +588,8 @@ service cloud.firestore {
         && (!('reactivatedAt' in data) || data.reactivatedAt is timestamp)
         && (!('extraYieldsEnabled' in data) || data.extraYieldsEnabled is bool)
         && (!('extraYieldsPausedReason' in data) || (data.extraYieldsPausedReason is string && data.extraYieldsPausedReason.size() <= 400))
+        && (!('virtualRoomPackageFeeKz' in data) || (data.virtualRoomPackageFeeKz is number && data.virtualRoomPackageFeeKz >= 500 && data.virtualRoomPackageFeeKz <= 10000000))
+        && (!('virtualRoomClassFeeKz' in data) || (data.virtualRoomClassFeeKz is number && data.virtualRoomClassFeeKz >= 500 && data.virtualRoomClassFeeKz <= 10000000))
         && data.updatedAt is timestamp;
     }
 
@@ -588,8 +607,8 @@ service cloud.firestore {
         && data.kind in ['video', 'material', 'receipt']
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
         && data.contentType is string && data.contentType.size() >= 3 && data.contentType.size() <= 120
-        && data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 60
-        && data.totalBytes is number && data.totalBytes >= 1 && data.totalBytes <= 20000000
+        && data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 160
+        && data.totalBytes is number && data.totalBytes >= 1 && data.totalBytes <= 70000000
         && data.createdAt is timestamp;
     }
 
@@ -597,8 +616,182 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'index', 'data'])
         && data.keys().hasOnly(['id', 'index', 'data'])
         && isValidId(data.id)
-        && data.index is number && data.index >= 0 && data.index <= 59
+        && data.index is number && data.index >= 0 && data.index <= 159
         && data.data is string && data.data.size() >= 1 && data.data.size() <= 700000;
+    }
+
+    function isValidCourseQuestion(data) {
+      return data.keys().hasAll([
+          'id', 'courseId', 'instructorId', 'studentThreadId',
+          'senderId', 'senderName', 'senderRole', 'isInstructorReply',
+          'body', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'courseId', 'instructorId', 'studentThreadId', 'enrollmentId',
+          'senderId', 'senderName', 'senderRole', 'isInstructorReply',
+          'lessonId', 'lessonTitle', 'body', 'replyToId',
+          'replyToSender', 'replyToPreview', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.courseId)
+        && isValidId(data.instructorId)
+        && isValidId(data.studentThreadId)
+        && (!('enrollmentId' in data) || isValidId(data.enrollmentId))
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120
+        && data.senderRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.isInstructorReply is bool
+        && (!('lessonId' in data) || (data.lessonId is string && data.lessonId.size() <= 128))
+        && (!('lessonTitle' in data) || (data.lessonTitle is string && data.lessonTitle.size() <= 160))
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1500
+        && (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128))
+        && (!('replyToSender' in data) || (data.replyToSender is string && data.replyToSender.size() <= 120))
+        && (!('replyToPreview' in data) || (data.replyToPreview is string && data.replyToPreview.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function hasVirtualRoomAccess(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/virtualRooms/$(roomId))
+        && (
+          isAdmin()
+          || get(/databases/$(database)/documents/virtualRooms/$(roomId)).data.instructorId == request.auth.uid
+          || exists(/databases/$(database)/documents/virtualRoomAccess/$(roomId + '_' + request.auth.uid))
+        );
+    }
+
+    function isValidVirtualRoom(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'description', 'priceKz',
+          'scheduleLabel', 'instructorId', 'instructorName',
+          'isLive', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'description', 'priceKz',
+          'courseId', 'courseTitle', 'scheduleLabel', 'instructorId',
+          'instructorName', 'instructorPaid', 'instructorPaidAt',
+          'packageFeeKz', 'perClassFeeKz', 'paidClassCredits',
+          'classesConducted', 'isLive', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 2000
+        && data.priceKz is number && data.priceKz >= 0 && data.priceKz <= 100000000
+        && (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 128))
+        && (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 200))
+        && data.scheduleLabel is string && data.scheduleLabel.size() >= 2 && data.scheduleLabel.size() <= 120
+        && isValidId(data.instructorId)
+        && data.instructorName is string && data.instructorName.size() >= 2 && data.instructorName.size() <= 120
+        && (!('instructorPaid' in data) || data.instructorPaid is bool)
+        && (!('instructorPaidAt' in data) || data.instructorPaidAt is timestamp)
+        && (!('packageFeeKz' in data) || (data.packageFeeKz is number && data.packageFeeKz >= 500 && data.packageFeeKz <= 10000000))
+        && (!('perClassFeeKz' in data) || (data.perClassFeeKz is number && data.perClassFeeKz >= 500 && data.perClassFeeKz <= 10000000))
+        && (!('paidClassCredits' in data) || (data.paidClassCredits is number && data.paidClassCredits >= 0 && data.paidClassCredits <= 10000))
+        && (!('classesConducted' in data) || (data.classesConducted is number && data.classesConducted >= 0 && data.classesConducted <= 100000))
+        && data.isLive is bool
+        && data.status in ['pending_approval', 'published', 'archived', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVirtualRoomAccess(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'studentId', 'studentName', 'instructorId', 'grantedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'studentId', 'studentName', 'instructorId', 'grantedAt'
+        ])
+        && isValidAccessId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120
+        && isValidId(data.instructorId)
+        && data.grantedAt is timestamp;
+    }
+
+    function isValidVirtualRoomMessage(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'senderId', 'senderName', 'senderRole',
+          'isInstructorBroadcast', 'body', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'senderId', 'senderName', 'senderRole',
+          'isInstructorBroadcast', 'body', 'replyToId', 'replyToSender',
+          'replyToPreview', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120
+        && data.senderRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.isInstructorBroadcast is bool
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1500
+        && (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128))
+        && (!('replyToSender' in data) || (data.replyToSender is string && data.replyToSender.size() <= 120))
+        && (!('replyToPreview' in data) || (data.replyToPreview is string && data.replyToPreview.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVirtualRoomParticipant(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'userName', 'userRole', 'isHost',
+          'audioEnabled', 'videoEnabled', 'handRaised', 'joinedAt', 'lastSeenAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'userName', 'userRole', 'isHost',
+          'audioEnabled', 'videoEnabled', 'handRaised', 'joinedAt', 'lastSeenAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 120
+        && data.userRole in ['student', 'instructor', 'seller', 'aux_admin', 'main_admin']
+        && data.isHost is bool
+        && data.audioEnabled is bool
+        && data.videoEnabled is bool
+        && data.handRaised is bool
+        && data.joinedAt is timestamp
+        && data.lastSeenAt is timestamp;
+    }
+
+    function isValidVirtualRoomSignal(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'fromId', 'toId', 'type', 'payload', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'fromId', 'toId', 'type', 'payload', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.fromId)
+        && isValidId(data.toId)
+        && data.type in ['offer', 'answer', 'ice']
+        && data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 15000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVirtualRoomMaterial(data) {
+      return data.keys().hasAll([
+          'id', 'roomId', 'uploaderId', 'uploaderName', 'title', 'category',
+          'fileUrl', 'fileName', 'contentType', 'sizeBytes', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'uploaderId', 'uploaderName', 'title', 'category',
+          'description', 'fileUrl', 'fileName', 'contentType', 'sizeBytes', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.uploaderId)
+        && data.uploaderName is string && data.uploaderName.size() >= 2 && data.uploaderName.size() <= 120
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.category in ['book', 'diagram', 'image', 'slides', 'notes']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 800))
+        && data.fileUrl is string && data.fileUrl.size() >= 5 && data.fileUrl.size() <= 500
+        && (data.fileUrl.matches('^klmedia://[a-zA-Z0-9_\\-]+$') || data.fileUrl.matches('^https://.*'))
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.contentType is string && data.contentType.size() >= 3 && data.contentType.size() <= 120
+        && data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 26214400
+        && data.createdAt is timestamp;
     }
 
     // -------------------------------------------------------------------------
@@ -727,6 +920,59 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(courseId)
         && (isMainAdmin() || (isActiveAccount() && existing().instructorId == request.auth.uid));
+
+      match /questions/{questionId} {
+        allow get: if isValidId(courseId)
+          && isValidId(questionId)
+          && isSignedIn()
+          && exists(/databases/$(database)/documents/courses/$(courseId))
+          && (
+            isAdmin()
+            || existing().instructorId == request.auth.uid
+            || existing().studentThreadId == request.auth.uid
+          );
+        allow list: if isValidId(courseId)
+          && isSignedIn()
+          && (
+            isAdmin()
+            || existing().instructorId == request.auth.uid
+            || existing().studentThreadId == request.auth.uid
+          );
+        allow create: if isVerifiedUser()
+          && isActiveAccount()
+          && isValidId(courseId)
+          && isValidId(questionId)
+          && isValidCourseQuestion(incoming())
+          && incoming().id == questionId
+          && incoming().courseId == courseId
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/courses/$(courseId))
+          && incoming().instructorId == get(/databases/$(database)/documents/courses/$(courseId)).data.instructorId
+          && (
+            (
+              (get(/databases/$(database)/documents/courses/$(courseId)).data.instructorId == request.auth.uid || isMainAdmin())
+              && incoming().isInstructorReply == true
+            )
+            || (
+              incoming().isInstructorReply == false
+              && incoming().studentThreadId == request.auth.uid
+              && 'enrollmentId' in incoming()
+              && exists(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId))
+              && get(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId)).data.studentId == request.auth.uid
+              && get(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId)).data.courseId == courseId
+            )
+          );
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(courseId)
+          && isValidId(questionId)
+          && (
+            isMainAdmin()
+            || (isActiveAccount() && existing().senderId == request.auth.uid)
+            || (isActiveAccount() && existing().instructorId == request.auth.uid)
+          );
+      }
     }
 
     match /books/{bookId} {
@@ -800,6 +1046,38 @@ service cloud.firestore {
             && exists(/databases/$(database)/documents/books/$(incoming().itemId))
             && get(/databases/$(database)/documents/books/$(incoming().itemId)).data.status == 'published'
             && get(/databases/$(database)/documents/books/$(incoming().itemId)).data.priceKz == incoming().grossAmountKz
+          )
+          || (
+            incoming().itemType == 'virtual_room'
+            && exists(/databases/$(database)/documents/virtualRooms/$(incoming().itemId))
+            && get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data.status == 'published'
+            && get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data.priceKz == incoming().grossAmountKz
+            && (
+              !('instructorPaid' in get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data)
+              || get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data.instructorPaid == true
+            )
+          )
+          || (
+            incoming().itemType == 'virtual_room_fee'
+            && exists(/databases/$(database)/documents/virtualRooms/$(incoming().itemId))
+            && get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data.instructorId == request.auth.uid
+            && (
+              ('packageFeeKz' in get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data
+                && incoming().grossAmountKz == get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data.packageFeeKz)
+              || (!('packageFeeKz' in get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data)
+                && incoming().grossAmountKz >= 500)
+            )
+          )
+          || (
+            incoming().itemType == 'virtual_room_class_fee'
+            && exists(/databases/$(database)/documents/virtualRooms/$(incoming().itemId))
+            && get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data.instructorId == request.auth.uid
+            && (
+              ('perClassFeeKz' in get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data
+                && incoming().grossAmountKz == get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data.perClassFeeKz)
+              || (!('perClassFeeKz' in get(/databases/$(database)/documents/virtualRooms/$(incoming().itemId)).data)
+                && incoming().grossAmountKz >= 500)
+            )
           )
         );
       allow update: if isVerifiedUser()
@@ -1229,7 +1507,8 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'isNeutralized', 'neutralizedReason', 'neutralizedById',
           'neutralizedByName', 'neutralizedAt', 'reactivatedByName',
-          'reactivatedAt', 'extraYieldsEnabled', 'extraYieldsPausedReason', 'updatedAt'
+          'reactivatedAt', 'extraYieldsEnabled', 'extraYieldsPausedReason',
+          'virtualRoomPackageFeeKz', 'virtualRoomClassFeeKz', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -1275,6 +1554,249 @@ service cloud.firestore {
             )
           );
       }
+    }
+
+    match /virtualRooms/{roomId} {
+      allow get: if isValidId(roomId) && (
+        existing().status == 'published'
+        || (isSignedIn() && existing().instructorId == request.auth.uid)
+        || isAdmin()
+      );
+      allow list: if existing().status == 'published'
+        || (isSignedIn() && existing().instructorId == request.auth.uid)
+        || isAdmin();
+      allow create: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(roomId)
+        && isValidVirtualRoom(incoming())
+        && incoming().id == roomId
+        && (incoming().instructorId == request.auth.uid || isMainAdmin())
+        && incoming().isLive == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isMainAdmin()
+          || (
+            incoming().status == 'pending_approval'
+            && incoming().instructorPaid == false
+            && incoming().paidClassCredits == 0
+            && incoming().classesConducted == 0
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isActiveAccount()
+        && isValidId(roomId)
+        && isValidVirtualRoom(incoming())
+        && incoming().id == existing().id
+        && incoming().instructorId == existing().instructorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isMainAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'description', 'priceKz', 'courseId', 'courseTitle',
+            'scheduleLabel', 'instructorPaid', 'instructorPaidAt', 'packageFeeKz',
+            'perClassFeeKz', 'paidClassCredits', 'classesConducted', 'isLive',
+            'status', 'updatedAt'
+          ]))
+          || (
+            existing().instructorId == request.auth.uid
+            && (
+              // Non-live metadata or archiving (cannot mutate fee/payment/credit fields)
+              (
+                incoming().isLive == existing().isLive
+                && incoming().status in [existing().status, 'archived']
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'title', 'category', 'description', 'priceKz', 'courseId', 'courseTitle',
+                  'scheduleLabel', 'status', 'updatedAt'
+                ])
+              )
+              // Ending a live class session
+              || (
+                existing().isLive == true
+                && incoming().isLive == false
+                && incoming().status == existing().status
+                && incoming().diff(existing()).affectedKeys().hasOnly(['isLive', 'updatedAt'])
+              )
+              // Starting a live class session: MUST have paid package AND consume 1 paidClassCredit
+              || (
+                existing().isLive == false
+                && incoming().isLive == true
+                && existing().status == 'published'
+                && incoming().status == 'published'
+                && existing().instructorPaid == true
+                && existing().paidClassCredits is number
+                && existing().paidClassCredits >= 1
+                && incoming().paidClassCredits == existing().paidClassCredits - 1
+                && (
+                  (!('classesConducted' in existing()) && incoming().classesConducted == 1)
+                  || ('classesConducted' in existing() && incoming().classesConducted == existing().classesConducted + 1)
+                )
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'isLive', 'paidClassCredits', 'classesConducted', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(roomId)
+        && (isMainAdmin() || (isActiveAccount() && existing().instructorId == request.auth.uid));
+
+      match /messages/{messageId} {
+        allow get: if isValidId(roomId) && isValidId(messageId) && hasVirtualRoomAccess(roomId);
+        allow list: if isValidId(roomId) && hasVirtualRoomAccess(roomId);
+        allow create: if isVerifiedUser()
+          && isActiveAccount()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && hasVirtualRoomAccess(roomId)
+          && isValidVirtualRoomMessage(incoming())
+          && incoming().id == messageId
+          && incoming().roomId == roomId
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            incoming().isInstructorBroadcast == false
+            || isMainAdmin()
+            || get(/databases/$(database)/documents/virtualRooms/$(roomId)).data.instructorId == request.auth.uid
+          );
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && hasVirtualRoomAccess(roomId)
+          && (
+            isMainAdmin()
+            || get(/databases/$(database)/documents/virtualRooms/$(roomId)).data.instructorId == request.auth.uid
+            || existing().senderId == request.auth.uid
+          );
+      }
+
+      match /participants/{participantId} {
+        allow get: if isValidId(roomId) && isValidId(participantId) && hasVirtualRoomAccess(roomId);
+        allow list: if isValidId(roomId) && hasVirtualRoomAccess(roomId);
+        allow create: if isVerifiedUser()
+          && isActiveAccount()
+          && isValidId(roomId)
+          && isValidId(participantId)
+          && participantId == request.auth.uid
+          && hasVirtualRoomAccess(roomId)
+          && isValidVirtualRoomParticipant(incoming())
+          && incoming().id == request.auth.uid
+          && incoming().roomId == roomId
+          && incoming().joinedAt == request.time
+          && incoming().lastSeenAt == request.time
+          && (
+            incoming().isHost == false
+            || isMainAdmin()
+            || get(/databases/$(database)/documents/virtualRooms/$(roomId)).data.instructorId == request.auth.uid
+          );
+        allow update: if isVerifiedUser()
+          && isActiveAccount()
+          && isValidId(roomId)
+          && isValidId(participantId)
+          && participantId == request.auth.uid
+          && hasVirtualRoomAccess(roomId)
+          && isValidVirtualRoomParticipant(incoming())
+          && incoming().id == existing().id
+          && incoming().roomId == existing().roomId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().isHost == existing().isHost
+          && incoming().lastSeenAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'audioEnabled', 'videoEnabled', 'handRaised', 'lastSeenAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(participantId)
+          && (
+            participantId == request.auth.uid
+            || isMainAdmin()
+            || (hasVirtualRoomAccess(roomId) && get(/databases/$(database)/documents/virtualRooms/$(roomId)).data.instructorId == request.auth.uid)
+          );
+      }
+
+      match /signals/{signalId} {
+        allow get: if isValidId(roomId)
+          && isValidId(signalId)
+          && hasVirtualRoomAccess(roomId)
+          && (existing().toId == request.auth.uid || existing().fromId == request.auth.uid);
+        allow list: if isValidId(roomId)
+          && hasVirtualRoomAccess(roomId)
+          && (existing().toId == request.auth.uid || existing().fromId == request.auth.uid);
+        allow create: if isVerifiedUser()
+          && isActiveAccount()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && hasVirtualRoomAccess(roomId)
+          && isValidVirtualRoomSignal(incoming())
+          && incoming().id == signalId
+          && incoming().roomId == roomId
+          && incoming().fromId == request.auth.uid
+          && incoming().toId != request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(signalId)
+          && hasVirtualRoomAccess(roomId)
+          && (existing().toId == request.auth.uid || existing().fromId == request.auth.uid);
+      }
+
+      match /materials/{materialId} {
+        allow get: if isValidId(roomId) && isValidId(materialId) && hasVirtualRoomAccess(roomId);
+        allow list: if isValidId(roomId) && hasVirtualRoomAccess(roomId);
+        allow create: if isVerifiedUser()
+          && isActiveAccount()
+          && isValidId(roomId)
+          && isValidId(materialId)
+          && hasVirtualRoomAccess(roomId)
+          && (
+            isMainAdmin()
+            || get(/databases/$(database)/documents/virtualRooms/$(roomId)).data.instructorId == request.auth.uid
+          )
+          && isValidVirtualRoomMaterial(incoming())
+          && incoming().id == materialId
+          && incoming().roomId == roomId
+          && incoming().uploaderId == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(materialId)
+          && (
+            isMainAdmin()
+            || (
+              isActiveAccount()
+              && hasVirtualRoomAccess(roomId)
+              && get(/databases/$(database)/documents/virtualRooms/$(roomId)).data.instructorId == request.auth.uid
+            )
+          );
+      }
+    }
+
+    match /virtualRoomAccess/{accessId} {
+      allow get: if isValidAccessId(accessId) && isSignedIn() && (
+        existing().studentId == request.auth.uid
+        || existing().instructorId == request.auth.uid
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().studentId == request.auth.uid
+        || existing().instructorId == request.auth.uid
+        || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isMainAdmin()
+        && isValidAccessId(accessId)
+        && isValidVirtualRoomAccess(incoming())
+        && incoming().id == accessId
+        && accessId == (incoming().roomId + '_' + incoming().studentId)
+        && incoming().grantedAt == request.time
+        && exists(/databases/$(database)/documents/virtualRooms/$(incoming().roomId))
+        && exists(/databases/$(database)/documents/users/$(incoming().studentId));
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isMainAdmin() && isValidAccessId(accessId);
     }
   }
 }

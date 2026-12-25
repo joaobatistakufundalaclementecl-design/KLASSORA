@@ -7,6 +7,8 @@ import { LandingPage } from './components/LandingPage';
 import { CourseCatalog } from './components/CourseCatalog';
 import { CourseDetailView } from './components/CourseDetailView';
 import { BookMarketplace } from './components/BookMarketplace';
+import { VirtualRoomsView } from './components/VirtualRoomsView';
+import { VirtualRoomLiveView } from './components/VirtualRoomLiveView';
 import { AuthView } from './components/AuthView';
 import { StudentDashboard } from './components/StudentDashboard';
 import { InstructorDashboard, InstructorDashboardTab } from './components/InstructorDashboard';
@@ -33,6 +35,7 @@ const AppShell: React.FC = () => {
   const [route, setRoute] = useState<AppRoute>('home');
   const [routeHistory, setRouteHistory] = useState<AppRoute[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string>('');
+  const [selectedRoomId, setSelectedRoomId] = useState<string>('');
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [authRole, setAuthRole] = useState<'student' | 'instructor' | 'seller'>('student');
   const [instructorInitialTab, setInstructorInitialTab] = useState<
@@ -84,6 +87,8 @@ const AppShell: React.FC = () => {
       courses: 'Catálogo de Cursos Online — KLASSORA',
       course_detail: 'Detalhes do Curso — KLASSORA',
       books: 'Livraria Digital em Kwanza — KLASSORA',
+      virtual_rooms: 'Salas Virtuais Ao Vivo — KLASSORA',
+      virtual_room_live: 'Sala Virtual — KLASSORA',
       dashboard: 'Meu Painel — KLASSORA',
       messages: 'Mensagens Internas — KLASSORA',
       contacts: 'Canais Oficiais e Suporte — KLASSORA',
@@ -102,6 +107,7 @@ const AppShell: React.FC = () => {
     nextRoute: AppRoute,
     options?: {
       courseId?: string;
+      roomId?: string;
       authTab?: 'login' | 'register';
       authRole?: 'student' | 'instructor' | 'seller';
       instructorTab?: InstructorDashboardTab;
@@ -109,6 +115,7 @@ const AppShell: React.FC = () => {
     }
   ) => {
     if (options?.courseId) setSelectedCourseId(options.courseId);
+    if (options?.roomId) setSelectedRoomId(options.roomId);
     if (options?.authTab) setAuthTab(options.authTab);
     if (options?.authRole) setAuthRole(options.authRole);
     if (options?.dashboardMode) setDashboardMode(options.dashboardMode);
@@ -140,6 +147,8 @@ const AppShell: React.FC = () => {
       courses: 'Voltar ao catálogo de cursos',
       course_detail: 'Voltar ao curso',
       books: 'Voltar à livraria',
+      virtual_rooms: 'Voltar às salas virtuais',
+      virtual_room_live: 'Voltar à sala virtual',
       dashboard: 'Voltar ao meu painel',
       messages: 'Voltar às mensagens',
       contacts: 'Voltar aos contactos',
@@ -165,7 +174,10 @@ const AppShell: React.FC = () => {
     }
     if (currentUser.role === 'main_admin' || currentUser.role === 'aux_admin') {
       return (
-        <AdminDashboard onOpenCourse={(courseId) => navigate('course_detail', { courseId })} />
+        <AdminDashboard
+          onOpenCourse={(courseId) => navigate('course_detail', { courseId })}
+          onOpenVirtualRoom={(roomId) => navigate('virtual_room_live', { roomId })}
+        />
       );
     }
 
@@ -210,6 +222,8 @@ const AppShell: React.FC = () => {
             onOpenCourse={(courseId) => navigate('course_detail', { courseId })}
             onBrowseCourses={() => navigate('courses')}
             onBrowseBooks={() => navigate('books')}
+            onBrowseVirtualRooms={() => navigate('virtual_rooms')}
+            onOpenVirtualRoom={(roomId) => navigate('virtual_room_live', { roomId })}
             onSwitchToInstructor={() => {
               setDashboardMode('instructor');
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -221,6 +235,8 @@ const AppShell: React.FC = () => {
             onOpenCourse={(courseId) => navigate('course_detail', { courseId })}
             onBrowseCourses={() => navigate('courses')}
             onBrowseBooks={() => navigate('books')}
+            onBrowseVirtualRooms={() => navigate('virtual_rooms')}
+            onOpenVirtualRoom={(roomId) => navigate('virtual_room_live', { roomId })}
             onSwitchToStudent={() => {
               setDashboardMode('student');
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -386,6 +402,7 @@ const AppShell: React.FC = () => {
                 onBack={() => navigate('courses')}
                 onRequireAuth={() => navigate('auth', { authTab: 'login' })}
                 onOpenMessages={openMessages}
+                onOpenVirtualRoom={(roomId) => navigate('virtual_room_live', { roomId })}
               />
             )}
 
@@ -403,6 +420,33 @@ const AppShell: React.FC = () => {
                   navigate('dashboard', { instructorTab: 'books', dashboardMode: 'instructor' });
                 }}
                 onOpenMessages={openMessages}
+              />
+            )}
+
+            {route === 'virtual_rooms' && (
+              <VirtualRoomsView
+                onBack={() => goBack('home')}
+                backLabel={getPreviousRouteLabel('Voltar à página inicial')}
+                onEnterRoom={(roomId) => navigate('virtual_room_live', { roomId })}
+                onRequireAuth={() => navigate('auth', { authTab: 'login' })}
+                onCreateRoom={() => {
+                  if (!currentUser) {
+                    navigate('auth', { authTab: 'register', authRole: 'instructor' });
+                    return;
+                  }
+                  setDashboardMode('instructor');
+                  navigate('dashboard', {
+                    instructorTab: 'virtual_rooms',
+                    dashboardMode: 'instructor',
+                  });
+                }}
+              />
+            )}
+
+            {route === 'virtual_room_live' && (
+              <VirtualRoomLiveView
+                roomId={selectedRoomId}
+                onBack={() => goBack('virtual_rooms')}
               />
             )}
 
