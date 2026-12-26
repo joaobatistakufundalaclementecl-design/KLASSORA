@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -6,6 +6,8 @@ import {
   BookOpen,
   CheckCircle2,
   DollarSign,
+  Download,
+  FileText,
   GraduationCap,
   Image as ImageIcon,
   Layers,
@@ -17,6 +19,7 @@ import {
   ShoppingBag,
   Trash2,
   TrendingUp,
+  Upload,
   UserPlus,
   Users,
   Video,
@@ -46,7 +49,14 @@ import { InviteFriendCard } from './InviteFriendCard';
 import { LessonMediaUploader } from './LessonMediaUploader';
 import { SmartImage } from './SmartImage';
 import { WalletPhase2Card } from './WalletPhase2Card';
-import { compressCoverImage, VideoSplitPart } from '../utils/mediaStorage';
+import {
+  compressCoverImage,
+  formatBytesReadable,
+  resolvePlatformMediaBlob,
+  UploadCancelHandle,
+  uploadPlatformMedia,
+  VideoSplitPart,
+} from '../utils/mediaStorage';
 
 export type InstructorDashboardTab =
   | 'courses'
@@ -92,6 +102,7 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
     updateLessonInModule,
     deleteLessonFromModule,
     createBook,
+    updateBook,
     setBookStatus,
     deleteBook,
     createVirtualRoom,
@@ -175,8 +186,9 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
   const [editingRoomPriceId, setEditingRoomPriceId] = useState<string | null>(null);
   const [editingRoomPriceValue, setEditingRoomPriceValue] = useState('');
 
-  // New Book Form State
+  // New / Edit Book Form State
   const [showNewBook, setShowNewBook] = useState(false);
+  const [editingBookId, setEditingBookId] = useState<string | null>(null);
   const [bTitle, setBTitle] = useState('');
   const [bAuthor, setBAuthor] = useState(currentUser?.name || '');
   const [bCategory, setBCategory] = useState(BOOK_CATEGORIES[0]);
@@ -185,6 +197,21 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
   const [bStock, setBStock] = useState('50');
   const [bDesc, setBDesc] = useState('');
   const [bImage, setBImage] = useState(GENERATED_IMAGES.bookGreen);
+  const [bFileUrl, setBFileUrl] = useState('');
+  const [bFileName, setBFileName] = useState('');
+  const [bFileSizeBytes, setBFileSizeBytes] = useState(0);
+  const [bFileProgress, setBFileProgress] = useState<number | null>(null);
+  const [bFileUploadedAt, setBFileUploadedAt] = useState<string | null>(null);
+  const [bFileError, setBFileError] = useState<string | null>(null);
+  const [bCoverUploadedAt, setBCoverUploadedAt] = useState<string | null>(null);
+  const [bookPublishReceipt, setBookPublishReceipt] = useState<{
+    title: string;
+    fileName?: string;
+    format: Book['format'];
+    isEdit: boolean;
+    time: string;
+  } | null>(null);
+  const bookFileCancelRef = useRef<UploadCancelHandle | null>(null);
 
   // New Virtual Room Form State
   const [showNewRoom, setShowNewRoom] = useState(false);
@@ -320,23 +347,152 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
     }
   };
 
+  const resetBookForm = () => {
+    setEditingBookId(null);
+    setBTitle('');
+    setBAuthor(currentUser?.name || '');
+    setBCategory(BOOK_CATEGORIES[0]);
+    setBPrice('8500');
+    setBFormat('Digital (PDF/EPUB)');
+    setBStock('50');
+    setBDesc('');
+    setBImage(GENERATED_IMAGES.bookGreen);
+    setBFileUrl('');
+    setBFileName('');
+    setBFileSizeBytes(0);
+    setBFileProgress(null);
+    setBFileUploadedAt(null);
+    setBFileError(null);
+    setBCoverUploadedAt(null);
+  };
+
+  const openEditBookForm = (book: Book) => {
+    setEditingBookId(book.id);
+    setBTitle(book.title);
+    setBAuthor(book.author);
+    setBCategory(book.category);
+    setBPrice(String(book.priceKz));
+    setBFormat(book.format);
+    setBStock(String(book.stock));
+    setBDesc(book.description);
+    setBImage(book.imageUrl || GENERATED_IMAGES.bookGreen);
+    setBFileUrl(book.fileUrl || '');
+    setBFileName(book.fileName || '');
+    setBFileSizeBytes(book.fileSizeBytes || 0);
+    setBFileProgress(null);
+    setBFileUploadedAt(null);
+    setBFileError(null);
+    setBCoverUploadedAt(null);
+    setShowNewBook(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBookFileUpload = async (file: File | undefined) => {
+    if (!file || !currentUser) return;
+    setBFileError(null);
+    setBFileProgress(1);
+    try {
+      const result = await uploadPlatformMedia({
+        ownerId: currentUser.id,
+        file,
+        fileName: file.name,
+        kind: 'material',
+        onProgress: (pct) => setBFileProgress(pct),
+        registerCancel: (handle) => {
+          bookFileCancelRef.current = handle;
+        },
+      });
+      setBFileUrl(result.url);
+      setBFileName(result.fileName);
+      setBFileSizeBytes(file.size);
+      setBFileUploadedAt(
+        new Date().toLocaleTimeString('pt-AO', { hour: '2-digit', minute: '2-digit' })
+      );
+      setBFileProgress(null);
+      bookFileCancelRef.current = null;
+      showNotice(`✓ Ficheiro do livro "${result.fileName}" anexado com sucesso!`);
+    } catch (err) {
+      setBFileProgress(null);
+      bookFileCancelRef.current = null;
+      setBFileError(
+        err instanceof Error ? err.message : 'Não foi possível enviar o ficheiro do livro.'
+      );
+    }
+  };
+
+  const handleDownloadBookFile = async (book: Book) => {
+    if (!book.fileUrl) return;
+    try {
+      const resolved = await resolvePlatformMediaBlob(book.fileUrl);
+      const a = document.createElement('a');
+      a.href = resolved.objectUrl;
+      a.download = book.fileName || resolved.fileName || `${book.title}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (resolved.isObjectUrl) {
+        window.setTimeout(() => URL.revokeObjectURL(resolved.objectUrl), 1500);
+      }
+    } catch (err) {
+      showNotice(
+        err instanceof Error ? err.message : 'Não foi possível abrir o ficheiro do livro.'
+      );
+    }
+  };
+
   const handleCreateBook = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await createBook({
-      title: bTitle,
-      author: bAuthor,
-      category: bCategory,
-      description: bDesc,
-      priceKz: Number(bPrice),
-      format: bFormat,
-      stock: Number(bStock),
-      imageUrl: bImage,
-    });
+    if (bFileProgress !== null) {
+      showNotice('Aguarde o envio do ficheiro do livro concluir antes de publicar.');
+      return;
+    }
+    const isDigital = bFormat !== 'Físico (Entrega)';
+    if (isDigital && !bFileUrl) {
+      setBFileError(
+        'Para livros digitais, anexe o ficheiro do livro (PDF, EPUB ou DOCX) acima — ou mude o formato para "Físico (Entrega)".'
+      );
+      showNotice('Anexe o ficheiro do livro (PDF/EPUB) antes de publicar.');
+      return;
+    }
+
+    const res = editingBookId
+      ? await updateBook(editingBookId, {
+          title: bTitle,
+          author: bAuthor,
+          category: bCategory,
+          description: bDesc,
+          priceKz: Number(bPrice),
+          format: bFormat,
+          stock: Number(bStock),
+          imageUrl: bImage,
+          fileUrl: bFileUrl,
+          fileName: bFileName,
+          fileSizeBytes: bFileSizeBytes,
+        })
+      : await createBook({
+          title: bTitle,
+          author: bAuthor,
+          category: bCategory,
+          description: bDesc,
+          priceKz: Number(bPrice),
+          format: bFormat,
+          stock: Number(bStock),
+          imageUrl: bImage,
+          fileUrl: bFileUrl || undefined,
+          fileName: bFileName || undefined,
+          fileSizeBytes: bFileSizeBytes > 0 ? bFileSizeBytes : undefined,
+        });
     showNotice(res.message);
     if (res.ok) {
+      setBookPublishReceipt({
+        title: bTitle,
+        fileName: bFileName || undefined,
+        format: bFormat,
+        isEdit: Boolean(editingBookId),
+        time: new Date().toLocaleTimeString('pt-AO', { hour: '2-digit', minute: '2-digit' }),
+      });
       setShowNewBook(false);
-      setBTitle('');
-      setBDesc('');
+      resetBookForm();
     }
   };
 
@@ -1636,17 +1792,52 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
       {/* BOOKS TAB */}
       {tab === 'books' && (
         <div className="space-y-6">
+          {/* Persistent Book Publication Receipt */}
+          {bookPublishReceipt && (
+            <div className="flex items-start justify-between gap-3 p-4 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950">
+              <div className="flex items-start gap-3">
+                <CheckCircle2 className="w-5 h-5 text-[#0F766E] shrink-0 mt-0.5" />
+                <div className="space-y-0.5 text-xs">
+                  <p className="text-sm font-bold text-emerald-900">
+                    ✓ Livro {bookPublishReceipt.isEdit ? 'atualizado' : 'registado'} com sucesso!
+                  </p>
+                  <p className="text-emerald-800">
+                    <strong>{bookPublishReceipt.title}</strong> ({bookPublishReceipt.format})
+                    {bookPublishReceipt.fileName
+                      ? ` · Ficheiro anexado: ${bookPublishReceipt.fileName}`
+                      : ''}
+                    {' '}· às {bookPublishReceipt.time}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBookPublishReceipt(null)}
+                className="text-emerald-700 hover:text-emerald-950 cursor-pointer shrink-0"
+                aria-label="Fechar confirmação"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {showNewBook && (
             <form
               onSubmit={handleCreateBook}
-              className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+              className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
             >
               <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                <h2 className="text-base font-bold text-slate-900">Publicar Livro para Venda</h2>
+                <h2 className="text-base font-bold text-slate-900">
+                  {editingBookId ? 'Editar Livro e Ficheiro' : 'Publicar Livro para Venda'}
+                </h2>
                 <button
                   type="button"
-                  onClick={() => setShowNewBook(false)}
-                  className="text-xs text-slate-500 cursor-pointer"
+                  onClick={() => {
+                    bookFileCancelRef.current?.cancel();
+                    setShowNewBook(false);
+                    resetBookForm();
+                  }}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
                 >
                   Fechar
                 </button>
@@ -1663,7 +1854,7 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                     value={bTitle}
                     onChange={(e) => setBTitle(e.target.value)}
                     placeholder="Ex: Guia Prático de Direito Comercial Angolano"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
                   />
                 </div>
                 <div>
@@ -1673,7 +1864,7 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                     required
                     value={bAuthor}
                     onChange={(e) => setBAuthor(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
                   />
                 </div>
               </div>
@@ -1701,14 +1892,17 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                     min={0}
                     value={bPrice}
                     onChange={(e) => setBPrice(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Formato</label>
                   <select
                     value={bFormat}
-                    onChange={(e) => setBFormat(e.target.value as Book['format'])}
+                    onChange={(e) => {
+                      setBFormat(e.target.value as Book['format']);
+                      setBFileError(null);
+                    }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   >
                     <option value="Digital (PDF/EPUB)">Digital (PDF/EPUB)</option>
@@ -1728,57 +1922,222 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Fotografia do Livro
-                  </label>
-                  <div className="flex gap-2">
-                    <select
-                      value={bImage}
-                      onChange={(e) => setBImage(e.target.value)}
-                      className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                    >
-                      <option value={GENERATED_IMAGES.bookGreen}>Capa Verde Editorial</option>
-                      <option value={GENERATED_IMAGES.bookCharcoal}>Capa Carvão Executivo</option>
-                    </select>
-                    <label className="px-3 py-2 text-xs font-medium bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer">
-                      Carregar Foto
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handleImageFileUpload(e.target.files?.[0], setBImage)}
-                      />
-                    </label>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Descrição</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={bDesc}
+                  onChange={(e) => setBDesc(e.target.value)}
+                  placeholder="Explique o conteúdo do livro, capítulos e para quem é indicado..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
+              {/* Capa do Livro + Pré-visualização */}
+              <div className="border border-slate-200 rounded-xl bg-slate-50/70 p-4 space-y-3">
+                <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                  <div className="flex-1 space-y-3">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">1. Capa do Livro</p>
+                      <p className="text-xs text-slate-500">
+                        Carregue a imagem da capa que aparecerá na Livraria quando os alunos
+                        procurarem o seu livro.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer whitespace-nowrap shadow-xs">
+                        <ImageIcon className="w-4 h-4" />
+                        <span>{coverBusy ? 'A otimizar capa...' : 'Capa do Livro'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              void handleImageFileUpload(f, (url) => {
+                                setBImage(url);
+                                setBCoverUploadedAt(
+                                  new Date().toLocaleTimeString('pt-AO', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })
+                                );
+                              });
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      <select
+                        value={bImage}
+                        onChange={(e) => setBImage(e.target.value)}
+                        className="flex-1 min-w-[170px] px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value={GENERATED_IMAGES.bookGreen}>Capa Verde Editorial</option>
+                        <option value={GENERATED_IMAGES.bookCharcoal}>Capa Carvão Executivo</option>
+                        {bImage !== GENERATED_IMAGES.bookGreen &&
+                          bImage !== GENERATED_IMAGES.bookCharcoal && (
+                            <option value={bImage}>Capa Personalizada Carregada</option>
+                          )}
+                      </select>
+                    </div>
+                    {bCoverUploadedAt && (
+                      <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#0F766E]" />
+                        <span>✓ Capa carregada com sucesso às {bCoverUploadedAt}</span>
+                      </div>
+                    )}
                   </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Descrição</label>
-                  <input
-                    type="text"
-                    required
-                    value={bDesc}
-                    onChange={(e) => setBDesc(e.target.value)}
-                    placeholder="Resumo da obra..."
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
+
+                  {/* Pré-visualização da Capa */}
+                  <div className="shrink-0 space-y-1.5">
+                    <p className="text-[11px] font-semibold text-slate-600 text-center">
+                      Pré-visualização
+                    </p>
+                    <div className="w-28 aspect-[3/4] rounded-lg overflow-hidden border border-slate-200 bg-slate-200 shadow-xs mx-auto">
+                      <SmartImage
+                        src={bImage}
+                        alt={bTitle || 'Capa do livro'}
+                        title={bTitle || 'Capa do livro'}
+                        kind="book"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2">
+              {/* Ficheiro do Livro (PDF / EPUB / DOCX) */}
+              <div className="border border-slate-200 rounded-xl bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-[#0F766E]" />
+                    <span className="text-xs font-bold text-slate-900">
+                      2. Ficheiro do Livro (PDF, EPUB ou DOCX)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {bFormat === 'Físico (Entrega)'
+                      ? 'Opcional (livro físico)'
+                      : 'Obrigatório para formato digital · Até 25 MB'}
+                  </span>
+                </div>
+
+                <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-[#0F766E] rounded-xl p-5 bg-slate-50/70 hover:bg-emerald-50/30 transition-colors cursor-pointer text-center">
+                  <Upload className="w-6 h-6 text-[#0F766E]" />
+                  <div className="space-y-0.5">
+                    <p className="text-xs sm:text-sm font-semibold text-slate-900">
+                      {bFileUrl
+                        ? `Substituir ficheiro do livro (${bFileName || 'ficheiro atual'})`
+                        : 'Clique aqui para anexar o livro em PDF, EPUB ou DOCX'}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      O ficheiro fica guardado em segurança na KLASSORA e só é libertado para os
+                      compradores após pagamento e aprovação.
+                    </p>
+                  </div>
+                  <input
+                    type="file"
+                    accept=".pdf,.epub,.doc,.docx,application/pdf,application/epub+zip"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleBookFileUpload(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+
+                {bFileProgress !== null && (
+                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-emerald-950">
+                      <span>A enviar o ficheiro do livro para a nuvem KLASSORA...</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono tabular-nums">{bFileProgress}%</span>
+                        <button
+                          type="button"
+                          onClick={() => bookFileCancelRef.current?.cancel()}
+                          className="text-red-700 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Cancelar</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="w-full h-2 bg-emerald-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#0F766E] transition-all duration-200"
+                        style={{ width: `${bFileProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {bFileUrl && bFileProgress === null && (
+                  <div className="flex items-start justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-300 text-xs text-emerald-950">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="font-bold text-emerald-900">
+                          ✓ Ficheiro do livro anexado com sucesso
+                        </p>
+                        <p className="text-[11px] text-emerald-800 truncate">
+                          {bFileName || 'Livro digital'}
+                          {bFileSizeBytes > 0 ? ` · ${formatBytesReadable(bFileSizeBytes)}` : ''}
+                          {bFileUploadedAt ? ` · Enviado às ${bFileUploadedAt}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBFileUrl('');
+                        setBFileName('');
+                        setBFileSizeBytes(0);
+                        setBFileUploadedAt(null);
+                      }}
+                      className="text-red-600 hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remover</span>
+                    </button>
+                  </div>
+                )}
+
+                {bFileError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-800 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <p>{bFileError}</p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowNewBook(false)}
+                  onClick={() => {
+                    bookFileCancelRef.current?.cancel();
+                    setShowNewBook(false);
+                    resetBookForm();
+                  }}
                   className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-semibold text-white bg-[#0F766E] rounded-lg cursor-pointer"
+                  disabled={bFileProgress !== null || coverBusy}
+                  className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg cursor-pointer"
                 >
-                  Publicar Livro
+                  {bFileProgress !== null
+                    ? 'A enviar livro...'
+                    : editingBookId
+                    ? 'Guardar Alterações do Livro'
+                    : 'Publicar Livro'}
                 </button>
               </div>
             </form>
@@ -1789,7 +2148,10 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
               <p className="text-base font-semibold text-slate-900">Ainda não publicou nenhum livro</p>
               <button
                 type="button"
-                onClick={() => setShowNewBook(true)}
+                onClick={() => {
+                  resetBookForm();
+                  setShowNewBook(true);
+                }}
                 className="px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] rounded-lg cursor-pointer"
               >
                 Publicar Primeiro Livro
@@ -1800,37 +2162,85 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
               {myBooks.map((bk) => (
                 <div
                   key={bk.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 flex items-center justify-between gap-4"
+                  className="bg-white border border-slate-200 rounded-xl p-5 flex items-start justify-between gap-4"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <p className="text-xs text-slate-500">
-                      {bk.category} · {bk.format} ·{' '}
-                      <span
-                        className={`font-semibold ${
-                          bk.status === 'published'
-                            ? 'text-[#0F766E]'
+                  <div className="flex gap-3.5 min-w-0">
+                    <div className="w-16 aspect-[3/4] rounded-lg overflow-hidden bg-slate-100 shrink-0 border border-slate-200">
+                      <SmartImage
+                        src={bk.imageUrl}
+                        alt={bk.title}
+                        title={bk.title}
+                        kind="book"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-xs text-slate-500">
+                        {bk.category} · {bk.format} ·{' '}
+                        <span
+                          className={`font-semibold ${
+                            bk.status === 'published'
+                              ? 'text-[#0F766E]'
+                              : bk.status === 'pending_approval'
+                              ? 'text-amber-700'
+                              : bk.status === 'rejected'
+                              ? 'text-red-700'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {bk.status === 'published'
+                            ? 'Publicado'
                             : bk.status === 'pending_approval'
-                            ? 'text-amber-700'
+                            ? 'Aguarda Aprovação Admin'
                             : bk.status === 'rejected'
-                            ? 'text-red-700'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        {bk.status === 'published'
-                          ? 'Publicado'
-                          : bk.status === 'pending_approval'
-                          ? 'Aguarda Aprovação Admin'
-                          : bk.status === 'rejected'
-                          ? 'Rejeitado'
-                          : 'Arquivado'}
-                      </span>
-                    </p>
-                    <h3 className="text-base font-semibold text-slate-900 truncate">{bk.title}</h3>
-                    <p className="text-sm font-bold text-[#0F766E] tabular-nums">
-                      {formatKz(bk.priceKz)} · Stock: {bk.stock}
-                    </p>
+                            ? 'Rejeitado'
+                            : 'Arquivado'}
+                        </span>
+                      </p>
+                      <h3 className="text-base font-semibold text-slate-900 truncate">{bk.title}</h3>
+                      <p className="text-sm font-bold text-[#0F766E] tabular-nums">
+                        {formatKz(bk.priceKz)} · Stock: {bk.stock}
+                      </p>
+                      {bk.fileUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadBookFile(bk)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3 text-[#0F766E]" />
+                          <span className="truncate max-w-[180px]">
+                            ✓ {bk.fileName || 'PDF Anexado'}
+                          </span>
+                        </button>
+                      ) : bk.format !== 'Físico (Entrega)' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800">
+                          Sem PDF anexado — clique em Editar
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-col items-end gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditBookForm(bk)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Editar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await deleteBook(bk.id);
+                          showNotice(res.message);
+                        }}
+                        aria-label="Remover livro"
+                        className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                     {bk.status === 'published' ? (
                       <button
                         type="button"
@@ -1838,12 +2248,12 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                           const res = await setBookStatus(bk.id, 'archived');
                           showNotice(res.message);
                         }}
-                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg cursor-pointer"
+                        className="px-3 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 rounded-lg cursor-pointer"
                       >
                         Arquivar
                       </button>
                     ) : bk.status === 'pending_approval' ? (
-                      <span className="px-2.5 py-1 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg">
+                      <span className="px-2.5 py-1 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg">
                         Em Análise Admin
                       </span>
                     ) : (
@@ -1859,24 +2269,13 @@ export const InstructorDashboard: React.FC<InstructorDashboardProps> = ({
                               : res.message
                           );
                         }}
-                        className="px-3 py-1.5 text-xs font-semibold text-[#0F766E] bg-emerald-50 rounded-lg cursor-pointer"
+                        className="px-3 py-1 text-[11px] font-semibold text-[#0F766E] bg-emerald-50 rounded-lg cursor-pointer"
                       >
                         {currentUser.role === 'main_admin'
                           ? 'Publicar'
                           : 'Submeter p/ Aprovação'}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await deleteBook(bk.id);
-                        showNotice(res.message);
-                      }}
-                      aria-label="Remover livro"
-                      className="p-2 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
                   </div>
                 </div>
               ))}

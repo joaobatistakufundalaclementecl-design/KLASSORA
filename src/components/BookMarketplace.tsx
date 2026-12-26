@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, BookOpen, CheckCircle2, MessageSquare, Search, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, CheckCircle2, Download, FileText, MessageSquare, Search, X } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 import { BOOK_CATEGORIES } from '../data/seedData';
 import { Book } from '../types';
 import { formatKz } from '../utils/format';
+import { formatBytesReadable, resolvePlatformMediaBlob } from '../utils/mediaStorage';
 import { SmartImage } from './SmartImage';
 import { CheckoutModal } from './CheckoutModal';
 
@@ -28,6 +29,30 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
   const [checkoutBook, setCheckoutBook] = useState<Book | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  const handleDownloadBook = async (book: Book) => {
+    if (!book.fileUrl) return;
+    setDownloadingId(book.id);
+    try {
+      const resolved = await resolvePlatformMediaBlob(book.fileUrl);
+      const a = document.createElement('a');
+      a.href = resolved.objectUrl;
+      a.download = book.fileName || resolved.fileName || `${book.title}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (resolved.isObjectUrl) {
+        window.setTimeout(() => URL.revokeObjectURL(resolved.objectUrl), 1500);
+      }
+    } catch (err) {
+      setNotice(
+        err instanceof Error ? err.message : 'Não foi possível descarregar o ficheiro do livro.'
+      );
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   useEffect(() => {
     if (!selectedBook || checkoutBook) return;
@@ -153,6 +178,12 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
                     </h2>
                     <p className="text-xs text-slate-600 truncate">Por {book.author}</p>
                     <p className="text-xs text-slate-500">{book.format}</p>
+                    {book.fileUrl && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-[#0F766E]">
+                        <FileText className="w-3 h-3" />
+                        <span>Ficheiro Digital Incluído</span>
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -245,6 +276,43 @@ export const BookMarketplace: React.FC<BookMarketplaceProps> = ({
                   <p className="text-xs text-slate-500 tabular-nums pt-1">
                     Disponibilidade: {selectedBook.stock} unidade(s)
                   </p>
+                  {selectedBook.fileUrl && (
+                    <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-950 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-bold text-[#0F766E] flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {selectedBook.fileName || 'Livro Digital (PDF)'}
+                          </span>
+                        </p>
+                        {selectedBook.fileSizeBytes ? (
+                          <p className="text-[11px] text-emerald-800">
+                            Tamanho: {formatBytesReadable(selectedBook.fileSizeBytes)}
+                          </p>
+                        ) : null}
+                      </div>
+                      {hasPurchasedBook(selectedBook.id) ||
+                      currentUser?.id === selectedBook.sellerId ||
+                      currentUser?.role === 'main_admin' ||
+                      currentUser?.role === 'aux_admin' ? (
+                        <button
+                          type="button"
+                          disabled={downloadingId === selectedBook.id}
+                          onClick={() => void handleDownloadBook(selectedBook)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#0D625B] disabled:opacity-60 rounded-lg shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {downloadingId === selectedBook.id ? 'A abrir...' : 'Descarregar PDF'}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-emerald-800 shrink-0">
+                          Liberado após compra
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-4 border-t border-slate-200 space-y-3">

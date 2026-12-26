@@ -2374,6 +2374,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <td className="py-3 px-4">
                       <p className="font-medium text-slate-900">{b.title}</p>
                       <p className="text-xs text-slate-500">Autor: {b.author}</p>
+                      {b.fileUrl ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const resolved = await resolvePlatformMediaBlob(b.fileUrl!);
+                              const a = document.createElement('a');
+                              a.href = resolved.objectUrl;
+                              a.download = b.fileName || resolved.fileName || `${b.title}.pdf`;
+                              document.body.appendChild(a);
+                              a.click();
+                              document.body.removeChild(a);
+                              if (resolved.isObjectUrl) {
+                                window.setTimeout(() => URL.revokeObjectURL(resolved.objectUrl), 1500);
+                              }
+                            } catch (err) {
+                              notify(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Erro ao abrir ficheiro do livro.'
+                              );
+                            }
+                          }}
+                          className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-[#0F766E] hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <span>📄 Ver Ficheiro: {b.fileName || 'PDF'}</span>
+                        </button>
+                      ) : b.format !== 'Físico (Entrega)' ? (
+                        <p className="mt-0.5 text-[11px] font-semibold text-amber-700">
+                          Sem ficheiro PDF anexado
+                        </p>
+                      ) : null}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-700">{b.sellerName}</td>
                     <td className="py-3 px-4 text-xs text-slate-600">{b.format}</td>

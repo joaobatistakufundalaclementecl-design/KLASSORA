@@ -16,7 +16,7 @@ import { generateId } from './format';
 export const MAX_STORAGE_VIDEO_BYTES = 250 * 1024 * 1024;
 export const MAX_STORAGE_MATERIAL_BYTES = 25 * 1024 * 1024;
 export const MAX_CLOUD_DB_VIDEO_BYTES = 65 * 1024 * 1024; // 65 MB (~150 chunks)
-export const MAX_CLOUD_DB_MATERIAL_BYTES = 12 * 1024 * 1024; // 12 MB
+export const MAX_CLOUD_DB_MATERIAL_BYTES = 25 * 1024 * 1024; // 25 MB (~58 chunks)
 const CHUNK_BINARY_BYTES = 450 * 1024; // ~600 KB base64 (< 1 MB Firestore doc limit)
 
 export interface VideoSplitPart {

@@ -195,11 +195,27 @@ interface PlatformContextValue {
     format: Book['format'];
     stock: number;
     imageUrl: string;
+    fileUrl?: string;
+    fileName?: string;
+    fileSizeBytes?: number;
   }) => Promise<ActionResult>;
   updateBook: (
     bookId: string,
     updates: Partial<
-      Pick<Book, 'title' | 'author' | 'category' | 'description' | 'priceKz' | 'format' | 'stock' | 'imageUrl'>
+      Pick<
+        Book,
+        | 'title'
+        | 'author'
+        | 'category'
+        | 'description'
+        | 'priceKz'
+        | 'format'
+        | 'stock'
+        | 'imageUrl'
+        | 'fileUrl'
+        | 'fileName'
+        | 'fileSizeBytes'
+      >
     >
   ) => Promise<ActionResult>;
   setBookStatus: (bookId: string, status: BookStatus) => Promise<ActionResult>;
@@ -2492,7 +2508,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const initialStatus: BookStatus =
       currentUser.role === 'main_admin' ? 'published' : 'pending_approval';
     try {
-      await setDoc(doc(db, 'books', id), {
+      const bookDoc: Record<string, unknown> = {
         id,
         title: cleanTitle,
         author: cleanAuthor,
@@ -2506,7 +2522,15 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         sellerName: clampStr(currentUser.name, 120) || 'Formador',
         status: initialStatus,
         createdAt: serverTimestamp(),
-      });
+      };
+      const cleanFileUrl = clampStr(payload.fileUrl, 1500);
+      const cleanFileName = clampStr(payload.fileName, 200);
+      if (cleanFileUrl) bookDoc.fileUrl = cleanFileUrl;
+      if (cleanFileName) bookDoc.fileName = cleanFileName;
+      if (typeof payload.fileSizeBytes === 'number' && payload.fileSizeBytes >= 0) {
+        bookDoc.fileSizeBytes = Math.min(70000000, Math.round(payload.fileSizeBytes));
+      }
+      await setDoc(doc(db, 'books', id), bookDoc);
       await writeAuditLog(
         currentUser,
         initialStatus === 'published' ? 'Livro Publicado' : 'Livro Submetido para Aprovação',
@@ -2569,6 +2593,18 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       if (updates.imageUrl !== undefined) {
         cleanUpdates.imageUrl = clampStr(updates.imageUrl, 450000);
+      }
+      if (updates.fileUrl !== undefined) {
+        cleanUpdates.fileUrl = clampStr(updates.fileUrl, 1500);
+      }
+      if (updates.fileName !== undefined) {
+        cleanUpdates.fileName = clampStr(updates.fileName, 200);
+      }
+      if (updates.fileSizeBytes !== undefined) {
+        cleanUpdates.fileSizeBytes = Math.max(
+          0,
+          Math.min(70000000, Math.round(updates.fileSizeBytes))
+        );
       }
       if (currentUser.role !== 'main_admin') {
         cleanUpdates.status = target.status === 'archived' ? 'archived' : 'pending_approval';

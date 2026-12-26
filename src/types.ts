@@ -77,6 +77,9 @@ export interface Book {
   format: 'Digital (PDF/EPUB)' | 'Físico (Entrega)' | 'Digital + Físico';
   stock: number;
   imageUrl: string;
+  fileUrl?: string;
+  fileName?: string;
+  fileSizeBytes?: number;
   sellerId: string;
   sellerName: string;
   status: BookStatus;

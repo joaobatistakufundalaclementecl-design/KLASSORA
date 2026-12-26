@@ -162,7 +162,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'title', 'author', 'category', 'description', 'priceKz',
-          'format', 'stock', 'imageUrl', 'sellerId', 'sellerName', 'status', 'createdAt'
+          'format', 'stock', 'imageUrl', 'fileUrl', 'fileName', 'fileSizeBytes',
+          'sellerId', 'sellerName', 'status', 'createdAt'
         ])
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
@@ -173,6 +174,9 @@ service cloud.firestore {
         && data.format in ['Digital (PDF/EPUB)', 'Físico (Entrega)', 'Digital + Físico']
         && data.stock is number && data.stock >= 0 && data.stock <= 100000
         && data.imageUrl is string && data.imageUrl.size() <= 450000
+        && (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() <= 1500))
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200))
+        && (!('fileSizeBytes' in data) || (data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 70000000))
         && isValidId(data.sellerId)
         && data.sellerName is string && data.sellerName.size() >= 2 && data.sellerName.size() <= 120
         && data.status in ['pending_approval', 'published', 'archived', 'rejected']
@@ -1000,11 +1004,11 @@ service cloud.firestore {
         && incoming().sellerId == existing().sellerId
         && incoming().createdAt == existing().createdAt
         && (
-          (isMainAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'status']))
+          (isMainAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'fileUrl', 'fileName', 'fileSizeBytes', 'status']))
           || (
             existing().sellerId == request.auth.uid
             && incoming().status in ['pending_approval', 'archived']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'status'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'category', 'description', 'priceKz', 'format', 'stock', 'imageUrl', 'fileUrl', 'fileName', 'fileSizeBytes', 'status'])
           )
         );
       allow delete: if isVerifiedUser()
