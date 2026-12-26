@@ -8,6 +8,7 @@ import {
   PlusCircle,
   Radio,
   Search,
+  ShieldCheck,
   Video,
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
@@ -151,6 +152,23 @@ export const VirtualRoomsView: React.FC<VirtualRoomsViewProps> = ({
         </div>
       </div>
 
+      {currentUser?.role === 'main_admin' && (
+        <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-indigo-950">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+            <span>
+              <strong>Modo Administrador Principal:</strong> Pode entrar e inspecionar{' '}
+              <strong>todas as {visibleRooms.length} sala(s) virtual(is)</strong> criadas por
+              qualquer formador (incluindo salas pendentes, arquivadas ou ao vivo), sem efetuar
+              pagamento.
+            </span>
+          </div>
+          <span className="font-semibold text-indigo-800 shrink-0 tabular-nums">
+            {visibleRooms.filter((r) => r.isLive).length} ao vivo agora
+          </span>
+        </div>
+      )}
+
       {notice && (
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-900">
           {notice}
@@ -284,7 +302,13 @@ export const VirtualRoomsView: React.FC<VirtualRoomsViewProps> = ({
                     >
                       <Video className="w-4 h-4" />
                       <span>
-                        {room.isLive ? 'Entrar na Sala Ao Vivo' : 'Entrar na Sala Virtual'}
+                        {currentUser?.role === 'main_admin' && room.instructorId !== currentUser.id
+                          ? room.isLive
+                            ? 'Inspecionar Sala Ao Vivo'
+                            : 'Entrar e Inspecionar Sala'
+                          : room.isLive
+                          ? 'Entrar na Sala Ao Vivo'
+                          : 'Entrar na Sala Virtual'}
                       </span>
                     </button>
                   ) : isPendingOrder ? (

@@ -23,6 +23,7 @@ import {
   uploadPlatformMedia,
   VideoSplitPart,
 } from '../utils/mediaStorage';
+import { VideoStudioStage } from './VideoStudioStage';
 
 interface LessonMediaUploaderProps {
   videoUrl: string;
@@ -622,96 +623,130 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
             )}
 
             {(isCameraPreviewing || isRecording) && (
-              <div className="space-y-2.5">
-                <div className="aspect-video bg-slate-950 rounded-lg overflow-hidden relative">
-                  <video
-                    ref={attachLiveStream}
-                    autoPlay
-                    muted
-                    playsInline
-                    className={`w-full h-full ${
-                      recordingMode === 'camera'
-                        ? 'object-cover -scale-x-100'
-                        : 'object-contain'
-                    }`}
-                  />
-                  {isRecording ? (
-                    <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-red-600 text-white text-xs font-mono font-semibold flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
-                      <span>A GRAVAR · {minsDisplay}:{secsDisplay}</span>
+              <VideoStudioStage
+                title={
+                  isRecording
+                    ? recordingMode === 'camera'
+                      ? 'Gravação Ao Vivo · Câmara e Voz'
+                      : 'Gravação Ao Vivo · Ecrã + Microfone'
+                    : 'Estúdio de Câmara · Ajuste a sua Posição'
+                }
+                badge={
+                  isRecording ? (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-mono font-bold shrink-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                      <span>GRAV · {minsDisplay}:{secsDisplay}</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0F766E] text-white text-[10px] font-bold uppercase shrink-0">
+                      Pré-visualização
+                    </span>
+                  )
+                }
+                borderClassName={isRecording ? 'border-red-500/80' : 'border-[#0F766E]'}
+                footerControls={
+                  isRecording ? (
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={stopRecording}
+                        className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer"
+                      >
+                        <Square className="w-4 h-4" />
+                        <span>Parar Gravação ({minsDisplay}:{secsDisplay})</span>
+                      </button>
                     </div>
                   ) : (
-                    <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-[#0F766E]/90 text-white text-xs font-semibold flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-emerald-300" />
-                      <span>CÂMARA LIGADA · Ajuste a sua posição</span>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={beginRecordingFromPreview}
+                        className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer"
+                      >
+                        <span className="w-2.5 h-2.5 rounded-full bg-white" />
+                        <span>Iniciar Gravação da Aula</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={closeCameraPreview}
+                        className="px-4 py-2.5 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl cursor-pointer"
+                      >
+                        Desligar Câmara
+                      </button>
                     </div>
-                  )}
-                </div>
-
+                  )
+                }
+              >
+                <video
+                  ref={attachLiveStream}
+                  autoPlay
+                  muted
+                  playsInline
+                  className={`w-full h-full bg-black ${
+                    recordingMode === 'camera'
+                      ? 'object-cover -scale-x-100'
+                      : 'object-contain'
+                  }`}
+                />
                 {isRecording ? (
-                  <button
-                    type="button"
-                    onClick={stopRecording}
-                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer"
-                  >
-                    <Square className="w-4 h-4" />
-                    <span>Parar Gravação</span>
-                  </button>
+                  <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-red-600/95 text-white text-xs font-mono font-semibold flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                    <span>A GRAVAR · {minsDisplay}:{secsDisplay}</span>
+                  </div>
                 ) : (
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={beginRecordingFromPreview}
-                      className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer"
-                    >
-                      <span className="w-2.5 h-2.5 rounded-full bg-white" />
-                      <span>Iniciar Gravação da Aula</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={closeCameraPreview}
-                      className="px-4 py-2.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                    >
-                      Desligar Câmara
-                    </button>
+                  <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-slate-950/75 border border-[#0F766E]/60 text-white text-xs font-semibold flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    <span>CÂMARA LIGADA · Ajuste o enquadramento</span>
                   </div>
                 )}
-              </div>
+              </VideoStudioStage>
             )}
 
             {!isRecording && recordedBlob && recordedPreviewUrl && (
-              <div className="space-y-2.5">
-                <div className="aspect-video bg-black rounded-lg overflow-hidden">
-                  <video src={recordedPreviewUrl} controls playsInline className="w-full h-full" />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void uploadVideoFile(
-                        recordedBlob,
-                        `aula_gravada_${new Date().toISOString().slice(0, 10)}.webm`,
-                        'recording'
-                      )
-                    }
-                    className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
-                  >
-                    <Upload className="w-4 h-4" />
-                    <span>Guardar Gravação nesta Aula</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRecordedBlob(null);
-                      if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
-                      setRecordedPreviewUrl(null);
-                    }}
-                    className="px-3.5 py-2.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                  >
-                    Descartar
-                  </button>
-                </div>
-              </div>
+              <VideoStudioStage
+                title="Pré-visualização da Aula Gravada na Plataforma"
+                badge={
+                  <span className="px-2 py-0.5 rounded bg-[#0F766E] text-white text-[10px] font-bold uppercase shrink-0">
+                    Gravada
+                  </span>
+                }
+                footerControls={
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void uploadVideoFile(
+                          recordedBlob,
+                          `aula_gravada_${new Date().toISOString().slice(0, 10)}.webm`,
+                          'recording'
+                        )
+                      }
+                      className="inline-flex items-center justify-center gap-2 py-2.5 px-6 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-xl cursor-pointer"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>Guardar Gravação nesta Aula</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecordedBlob(null);
+                        if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
+                        setRecordedPreviewUrl(null);
+                      }}
+                      className="px-4 py-2.5 text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl cursor-pointer"
+                    >
+                      Descartar
+                    </button>
+                  </div>
+                }
+              >
+                <video
+                  src={recordedPreviewUrl}
+                  controls
+                  playsInline
+                  className="w-full h-full bg-black object-contain"
+                />
+              </VideoStudioStage>
             )}
           </div>
         )}
@@ -816,15 +851,22 @@ export const LessonMediaUploader: React.FC<LessonMediaUploaderProps> = ({
                 <span>Remover</span>
               </button>
             </div>
-            <div className="aspect-video bg-black rounded-lg overflow-hidden border border-slate-200">
+            <VideoStudioStage
+              title={videoFileName || 'Palco de Vídeo da Aula'}
+              badge={
+                <span className="px-2 py-0.5 rounded bg-[#0F766E] text-white text-[10px] font-bold uppercase shrink-0">
+                  {videoSourceType === 'recording' ? 'Gravado na Plataforma' : 'Vídeo Externo'}
+                </span>
+              }
+            >
               <video
                 src={previewSrc}
                 controls
                 playsInline
                 controlsList="nodownload"
-                className="w-full h-full"
+                className="w-full h-full bg-black object-contain"
               />
-            </div>
+            </VideoStudioStage>
           </div>
         )}
       </div>

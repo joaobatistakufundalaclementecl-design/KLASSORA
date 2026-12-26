@@ -31,6 +31,7 @@ import {
   Reply,
   Send,
   ShieldCheck,
+  Trash2,
   Users,
   Video,
   VideoOff,
@@ -154,6 +155,12 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
     currentUser &&
       room &&
       (room.instructorId === currentUser.id || currentUser.role === 'main_admin')
+  );
+  const isMainAdminInspector = Boolean(
+    currentUser &&
+      room &&
+      currentUser.role === 'main_admin' &&
+      room.instructorId !== currentUser.id
   );
 
   // Presence, messages & media state
@@ -831,6 +838,15 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
     }
   };
 
+  const handleDeleteRoomMessage = async (msgId: string) => {
+    if (!currentUser || currentUser.role !== 'main_admin') return;
+    try {
+      await deleteDoc(doc(db, 'virtualRooms', roomId, 'messages', msgId));
+    } catch {
+      setChatError('Não foi possível remover a mensagem.');
+    }
+  };
+
   const studentMessages = useMemo(
     () => messages.filter((m) => !m.isInstructorBroadcast),
     [messages]
@@ -1004,6 +1020,12 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
                   Sala Aberta · {room.scheduleLabel}
                 </span>
               )}
+              {isMainAdminInspector && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold">
+                  <ShieldCheck className="w-3 h-3" />
+                  <span>Modo Inspeção</span>
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-600 truncate">
               Formador: <strong>{room.instructorName}</strong> · {participants.length} participante(s) online
@@ -1048,6 +1070,17 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
           </div>
         )}
       </div>
+
+      {isMainAdminInspector && (
+        <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 flex items-center gap-2.5">
+          <ShieldCheck className="w-4 h-4 text-indigo-700 shrink-0" />
+          <span>
+            <strong>Inspeção do Administrador Principal:</strong> Está a inspecionar esta sala de{' '}
+            <strong>{room.instructorName}</strong> com acesso completo ao vídeo, áudio, materiais de
+            apoio e chat único (sem pagar entrada e sem consumir créditos do formador).
+          </span>
+        </div>
+      )}
 
       {mediaNotice && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1154,7 +1187,11 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
 
                 <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
                   <span className="px-2 py-0.5 rounded bg-slate-800/90 text-white text-[10px] font-bold">
-                    {isHost ? 'Você (Formador)' : 'Você'}
+                    {isMainAdminInspector
+                      ? 'Você (Admin · Inspeção)'
+                      : isHost
+                      ? 'Você (Formador)'
+                      : 'Você'}
                   </span>
                   {screenSharing && (
                     <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
@@ -1471,8 +1508,8 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
                           {msg.body}
                         </p>
 
-                        {isHost && !isOfficial && (
-                          <div className="pt-1 flex justify-end">
+                        <div className="pt-1 flex items-center justify-end gap-1.5">
+                          {isHost && !isOfficial && (
                             <button
                               type="button"
                               onClick={() => setReplyTarget(msg)}
@@ -1481,8 +1518,19 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
                               <Reply className="w-3 h-3" />
                               <span>Responder para Todos</span>
                             </button>
-                          </div>
-                        )}
+                          )}
+                          {currentUser?.role === 'main_admin' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteRoomMessage(msg.id)}
+                              title="Remover mensagem (Moderação Admin)"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-md cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Remover</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })
@@ -1545,7 +1593,11 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
                         {p.id === currentUser?.id ? '(Você)' : ''}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        {p.isHost ? 'Formador / Anfitrião' : getRoleLabel(p.userRole)}
+                        {p.userRole === 'main_admin'
+                          ? 'Administrador Principal (Inspeção)'
+                          : p.isHost
+                          ? 'Formador / Anfitrião'
+                          : getRoleLabel(p.userRole)}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">

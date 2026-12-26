@@ -10,9 +10,7 @@ import {
   FileText,
   Layers,
   Lock,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   Pause,
   Play,
   Radio,
@@ -29,6 +27,7 @@ import { SmartImage } from './SmartImage';
 import { CheckoutModal } from './CheckoutModal';
 import { CertificateModal } from './CertificateModal';
 import { CourseQuestionsPanel } from './CourseQuestionsPanel';
+import { VideoStudioStage } from './VideoStudioStage';
 import { formatSecondsMmSs, resolvePlatformMediaBlob } from '../utils/mediaStorage';
 
 interface CourseDetailViewProps {
@@ -89,32 +88,8 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   const [cloudVideoError, setCloudVideoError] = useState<string | null>(null);
   const [downloadingMaterial, setDownloadingMaterial] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const stageRef = useRef<HTMLDivElement | null>(null);
   const autoAdvancedLessonRef = useRef<string | null>(null);
   const [partElapsedSec, setPartElapsedSec] = useState(0);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-
-  useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
-
-  const toggleStageFullscreen = () => {
-    const el = stageRef.current;
-    if (!el) return;
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
-    } else if (typeof el.requestFullscreen === 'function') {
-      void el.requestFullscreen().catch(() => {});
-    } else if (videoRef.current && 'webkitEnterFullscreen' in videoRef.current) {
-      try {
-        (videoRef.current as HTMLVideoElement & { webkitEnterFullscreen: () => void }).webkitEnterFullscreen();
-      } catch {
-        // ignore if unsupported
-      }
-    }
-  };
 
   const enrolled = course ? isEnrolled(course.id) : false;
   const pendingPurchase =
@@ -382,81 +357,52 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
         </div>
       )}
 
-      {/* Full-Width Cinema Video Stage for Enrolled Students & Instructors */}
+      {/* Full-Width Cinema Video Stage matching Virtual Room stage */}
       {hasAccess && activeLesson && (
-        <section
-          ref={stageRef}
-          className="bg-slate-950 border border-slate-800/80 rounded-2xl overflow-hidden shadow-xl"
-        >
-          {/* Sleek Studio Header */}
-          <div className="px-4 sm:px-6 py-3 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="px-2 py-0.5 rounded bg-[#0F766E]/30 border border-[#0F766E]/60 text-[11px] font-bold text-emerald-300 shrink-0 tabular-nums">
-                Aula {activeLessonIndex + 1}/{flatLessons.length}
-              </span>
-              <h2 className="text-sm sm:text-base font-semibold text-white truncate">
-                {activeLesson.title}
-              </h2>
-              {activeLesson.videoTotalParts && activeLesson.videoTotalParts > 1 && (
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-500/20 border border-teal-400/40 text-[11px] font-bold text-teal-200 shrink-0">
-                  <Layers className="w-3 h-3" />
-                  <span>
-                    Parte {activeLesson.videoPartNumber || 1}/{activeLesson.videoTotalParts}
-                  </span>
+        <section className="space-y-0">
+          <VideoStudioStage
+            title={activeLesson.title}
+            badge={
+              <>
+                <span className="px-2 py-0.5 rounded bg-[#0F766E]/30 border border-[#0F766E]/60 text-[10px] font-bold text-emerald-300 shrink-0 tabular-nums">
+                  Aula {activeLessonIndex + 1}/{flatLessons.length}
                 </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={!prevLesson}
-                onClick={() => prevLesson && setActiveLessonId(prevLesson.id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                title="Aula anterior"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Anterior</span>
-              </button>
-              <button
-                type="button"
-                disabled={!nextLesson}
-                onClick={() => nextLesson && setActiveLessonId(nextLesson.id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                title="Próxima aula"
-              >
-                <span className="hidden sm:inline">Próxima</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={toggleStageFullscreen}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] cursor-pointer"
-                title={isFullscreen ? 'Sair do ecrã inteiro' : 'Ver em ecrã inteiro'}
-              >
-                {isFullscreen ? (
-                  <>
-                    <Minimize2 className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Reduzir</span>
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Ecrã Inteiro</span>
-                  </>
+                {activeLesson.videoTotalParts && activeLesson.videoTotalParts > 1 && (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-500/20 border border-teal-400/40 text-[10px] font-bold text-teal-200 shrink-0">
+                    <Layers className="w-3 h-3" />
+                    <span>
+                      Parte {activeLesson.videoPartNumber || 1}/{activeLesson.videoTotalParts}
+                    </span>
+                  </span>
                 )}
-              </button>
-            </div>
-          </div>
-
-          {/* Spacious Video Viewport */}
-          <div
-            className={`w-full bg-black relative flex flex-col justify-between ${
-              isFullscreen
-                ? 'h-[calc(100vh-56px)]'
-                : 'aspect-video min-h-[260px] sm:min-h-[440px] lg:min-h-[540px] max-h-[76vh]'
-            }`}
+              </>
+            }
+            headerActions={
+              <>
+                <button
+                  type="button"
+                  disabled={!prevLesson}
+                  onClick={() => prevLesson && setActiveLessonId(prevLesson.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  title="Aula anterior"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Anterior</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextLesson}
+                  onClick={() => nextLesson && setActiveLessonId(nextLesson.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  title="Próxima aula"
+                >
+                  <span className="hidden sm:inline">Próxima</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </>
+            }
           >
+            <div className="w-full h-full bg-black relative flex flex-col justify-between">
                 {ytEmbed ? (
                   <iframe
                     src={ytEmbed}
@@ -625,10 +571,11 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                     </div>
                   </div>
                 )}
-          </div>
+            </div>
+          </VideoStudioStage>
 
           {/* Lesson Controls & Materials Strip directly beneath the cinema screen */}
-          <div className="p-5 sm:p-6 bg-white space-y-4">
+          <div className="mt-4 p-5 sm:p-6 bg-white border border-slate-200 rounded-2xl space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">

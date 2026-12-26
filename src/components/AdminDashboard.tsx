@@ -26,6 +26,7 @@ import {
   Radio,
   Receipt,
   RefreshCw,
+  Search,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -36,6 +37,7 @@ import {
   UploadCloud,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
@@ -52,13 +54,19 @@ import {
   formatDateTimePt,
   formatKz,
   generateVerificationCode,
+  getCourseTotalLessons,
   getCourseTotalMinutes,
   getRoleLabel,
 } from '../utils/format';
-import { resolvePlatformMediaBlob } from '../utils/mediaStorage';
+import { formatBytesReadable, resolvePlatformMediaBlob } from '../utils/mediaStorage';
+import {
+  AdminBookQualityInspectorModal,
+  AdminCourseVideoInspectorModal,
+} from './AdminQualityInspectors';
 import { CertificateModal } from './CertificateModal';
 import { PlatformQRCode } from './PlatformQRCode';
 import { ReceiptProofUploader } from './ReceiptProofUploader';
+import { SmartImage } from './SmartImage';
 import { WalletPhase2Card } from './WalletPhase2Card';
 
 interface AdminDashboardProps {
@@ -181,6 +189,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [vrPkgFeeDraft, setVrPkgFeeDraft] = useState('');
   const [vrClassFeeDraft, setVrClassFeeDraft] = useState('');
   const [vrFeeSaving, setVrFeeSaving] = useState(false);
+
+  // Quality inspection filters & active modals (Principal Admin)
+  const [courseSearch, setCourseSearch] = useState('');
+  const [courseStatusFilter, setCourseStatusFilter] = useState<'all' | 'pending_approval' | 'published' | 'archived' | 'rejected'>('all');
+  const [bookSearch, setBookSearch] = useState('');
+  const [bookStatusFilter, setBookStatusFilter] = useState<'all' | 'pending_approval' | 'published' | 'archived' | 'rejected'>('all');
+  const [inspectCourseId, setInspectCourseId] = useState<string | null>(null);
+  const [inspectBookId, setInspectBookId] = useState<string | null>(null);
 
   // Discipline form state (include dual-role users who created courses)
   const instructors = state.users.filter(
@@ -1218,145 +1234,257 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* TAB: COURSES */}
       {tab === 'courses' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-base font-bold text-slate-900">
-              Aprovar, Editar ou Remover Cursos
-            </h2>
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Inspeção de Cursos e Vídeos Publicados
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Veja a capa, assista aos vídeos publicados por cada formador no mesmo ecrã da sala virtual e verifique materiais antes de aprovar ou manter publicado.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={courseSearch}
+                  onChange={(e) => setCourseSearch(e.target.value)}
+                  placeholder="Procurar curso ou formador..."
+                  className="pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E] w-52"
+                />
+              </div>
+              <select
+                value={courseStatusFilter}
+                onChange={(e) =>
+                  setCourseStatusFilter(e.target.value as typeof courseStatusFilter)
+                }
+                className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="all">Todos ({state.courses.length})</option>
+                <option value="pending_approval">Pendentes ({pendingCoursesCount})</option>
+                <option value="published">Publicados</option>
+                <option value="archived">Arquivados</option>
+                <option value="rejected">Rejeitados</option>
+              </select>
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <th className="py-3 px-4">Curso</th>
+                  <th className="py-3 px-4">Capa / Curso</th>
                   <th className="py-3 px-4">Formador</th>
+                  <th className="py-3 px-4">Qualidade (Vídeos / Materiais)</th>
                   <th className="py-3 px-4">Estado</th>
                   <th className="py-3 px-4 text-right">Preço (Kz)</th>
                   <th className="py-3 px-4 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {state.courses.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50">
-                    <td className="py-3 px-4">
-                      <button
-                        type="button"
-                        onClick={() => onOpenCourse(c.id)}
-                        className="font-medium text-slate-900 hover:text-[#0F766E] text-left cursor-pointer"
-                      >
-                        {c.title}
-                      </button>
-                      <p className="text-xs text-slate-500">{c.category}</p>
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-700">{c.instructorName}</td>
-                    <td className="py-3 px-4 text-xs">
-                      {c.status === 'published' && (
-                        <span className="font-semibold text-[#0F766E]">Publicado</span>
-                      )}
-                      {c.status === 'pending_approval' && (
-                        <span className="font-semibold text-amber-700">Aguarda Aprovação</span>
-                      )}
-                      {c.status === 'archived' && (
-                        <span className="font-semibold text-slate-500">Arquivado</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right tabular-nums font-semibold">
-                      {editingPriceId === c.id ? (
-                        <div className="inline-flex items-center gap-1">
-                          <input
-                            type="number"
-                            value={editingPriceVal}
-                            onChange={(e) => setEditingPriceVal(e.target.value)}
-                            className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
-                          />
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const res = await updateCourse(c.id, {
-                                priceKz: Number(editingPriceVal),
-                              });
-                              setEditingPriceId(null);
-                              notify(res.message);
-                            }}
-                            className="px-2 py-1 text-xs bg-[#0F766E] text-white rounded cursor-pointer"
-                          >
-                            OK
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingPriceId(c.id);
-                            setEditingPriceVal(String(c.priceKz));
-                          }}
-                          className="hover:text-[#0F766E] cursor-pointer"
-                        >
-                          {formatKz(c.priceKz)}
-                        </button>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onOpenCourse(c.id)}
-                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
-                        >
-                          Ver Vídeos
-                        </button>
-                        {c.status !== 'published' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const res = await setCourseStatus(c.id, 'published');
-                              notify(res.ok ? `Curso "${c.title}" aprovado e publicado.` : res.message);
-                            }}
-                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] rounded-lg cursor-pointer"
-                          >
-                            Aprovar
-                          </button>
-                        )}
-                        {c.status === 'published' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const res = await setCourseStatus(c.id, 'archived');
-                              notify(res.message);
-                            }}
-                            className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg cursor-pointer"
-                          >
-                            Arquivar
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const runDelete = async () => {
-                              const res = await deleteCourse(
-                                c.id,
-                                'Remoção administrativa solicitada.'
-                              );
-                              notify(res.message);
-                            };
-                            if (isMainAdmin) {
-                              void requirePinConfirmation(
-                                'Remover Curso da Plataforma',
-                                `Apagar permanentemente o curso "${c.title}".`,
-                                runDelete
-                              );
-                            } else {
-                              void runDelete();
-                            }
-                          }}
-                          aria-label="Remover curso"
-                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {state.courses
+                  .filter((c) => {
+                    if (courseStatusFilter !== 'all' && c.status !== courseStatusFilter) return false;
+                    const q = courseSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      c.title.toLowerCase().includes(q) ||
+                      c.instructorName.toLowerCase().includes(q) ||
+                      c.category.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((c) => {
+                    const flat = c.modules.flatMap((m) => m.lessons);
+                    const totalLessons = getCourseTotalLessons(c.modules);
+                    const withVideo = flat.filter(
+                      (l) =>
+                        l.videoUrl &&
+                        l.videoUrl !== 'builtin://pending' &&
+                        !l.videoUrl.startsWith('builtin://')
+                    ).length;
+                    const withMaterial = flat.filter((l) => Boolean(l.materialUrl)).length;
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-3 min-w-[220px]">
+                            <button
+                              type="button"
+                              onClick={() => setInspectCourseId(c.id)}
+                              className="w-20 h-12 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 shrink-0 cursor-pointer"
+                              title="Inspecionar curso e vídeos"
+                            >
+                              <SmartImage
+                                src={c.imageUrl}
+                                alt={c.title}
+                                title={c.title}
+                                kind="course"
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => setInspectCourseId(c.id)}
+                                className="font-medium text-slate-900 hover:text-[#0F766E] text-left cursor-pointer block truncate max-w-[260px]"
+                              >
+                                {c.title}
+                              </button>
+                              <p className="text-xs text-slate-500">{c.category}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700">{c.instructorName}</td>
+                        <td className="py-3 px-4 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold ${
+                                withVideo === totalLessons && totalLessons > 0
+                                  ? 'bg-emerald-50 text-[#0F766E] border border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              <Video className="w-3 h-3" />
+                              <span>
+                                {withVideo}/{totalLessons} vídeo(s)
+                              </span>
+                            </span>
+                            {withMaterial > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                                {withMaterial} mat.
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          {c.status === 'published' && (
+                            <span className="font-semibold text-[#0F766E]">Publicado</span>
+                          )}
+                          {c.status === 'pending_approval' && (
+                            <span className="font-semibold text-amber-700">Aguarda Aprovação</span>
+                          )}
+                          {c.status === 'rejected' && (
+                            <span className="font-semibold text-red-700">Rejeitado</span>
+                          )}
+                          {c.status === 'archived' && (
+                            <span className="font-semibold text-slate-500">Arquivado</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right tabular-nums font-semibold">
+                          {editingPriceId === c.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <input
+                                type="number"
+                                value={editingPriceVal}
+                                onChange={(e) => setEditingPriceVal(e.target.value)}
+                                className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await updateCourse(c.id, {
+                                    priceKz: Number(editingPriceVal),
+                                  });
+                                  setEditingPriceId(null);
+                                  notify(res.message);
+                                }}
+                                className="px-2 py-1 text-xs bg-[#0F766E] text-white rounded cursor-pointer"
+                              >
+                                OK
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPriceId(c.id);
+                                setEditingPriceVal(String(c.priceKz));
+                              }}
+                              className="hover:text-[#0F766E] cursor-pointer"
+                            >
+                              {formatKz(c.priceKz)}
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => setInspectCourseId(c.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Inspecionar Vídeos</span>
+                            </button>
+                            {c.status !== 'published' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setCourseStatus(c.id, 'published');
+                                  notify(
+                                    res.ok
+                                      ? `Curso "${c.title}" aprovado e publicado.`
+                                      : res.message
+                                  );
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] rounded-lg cursor-pointer"
+                              >
+                                Aprovar
+                              </button>
+                            )}
+                            {isMainAdmin && c.status === 'pending_approval' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setCourseStatus(c.id, 'rejected');
+                                  notify(res.message);
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer"
+                              >
+                                Rejeitar
+                              </button>
+                            )}
+                            {c.status === 'published' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await setCourseStatus(c.id, 'archived');
+                                  notify(res.message);
+                                }}
+                                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg cursor-pointer"
+                              >
+                                Arquivar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const runDelete = async () => {
+                                  const res = await deleteCourse(
+                                    c.id,
+                                    'Remoção administrativa solicitada.'
+                                  );
+                                  notify(res.message);
+                                };
+                                if (isMainAdmin) {
+                                  void requirePinConfirmation(
+                                    'Remover Curso da Plataforma',
+                                    `Apagar permanentemente o curso "${c.title}".`,
+                                    runDelete
+                                  );
+                                } else {
+                                  void runDelete();
+                                }
+                              }}
+                              aria-label="Remover curso"
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </div>
@@ -2351,156 +2479,223 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* TAB: BOOKS */}
       {tab === 'books' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-base font-bold text-slate-900">
-              Gestão e Aprovação de Livros
-            </h2>
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Inspeção e Aprovação de Livros Publicados
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Abra a capa e pré-visualize o PDF/ficheiro de qualquer livro para verificar a qualidade antes de aprovar ou manter à venda.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={bookSearch}
+                  onChange={(e) => setBookSearch(e.target.value)}
+                  placeholder="Procurar livro, autor..."
+                  className="pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F766E] w-48"
+                />
+              </div>
+              <select
+                value={bookStatusFilter}
+                onChange={(e) =>
+                  setBookStatusFilter(e.target.value as typeof bookStatusFilter)
+                }
+                className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="all">Todos ({state.books.length})</option>
+                <option value="pending_approval">Pendentes ({pendingBooksCount})</option>
+                <option value="published">Publicados</option>
+                <option value="rejected">Rejeitados</option>
+                <option value="archived">Arquivados</option>
+              </select>
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <th className="py-3 px-4">Livro</th>
+                  <th className="py-3 px-4">Capa / Livro</th>
                   <th className="py-3 px-4">Vendedor</th>
-                  <th className="py-3 px-4">Formato</th>
+                  <th className="py-3 px-4">Qualidade do Ficheiro</th>
                   <th className="py-3 px-4">Estado</th>
                   <th className="py-3 px-4 text-right">Preço</th>
                   <th className="py-3 px-4 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {state.books.map((b) => (
-                  <tr key={b.id} className="hover:bg-slate-50">
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-slate-900">{b.title}</p>
-                      <p className="text-xs text-slate-500">Autor: {b.author}</p>
-                      {b.fileUrl ? (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              const resolved = await resolvePlatformMediaBlob(b.fileUrl!);
-                              const a = document.createElement('a');
-                              a.href = resolved.objectUrl;
-                              a.download = b.fileName || resolved.fileName || `${b.title}.pdf`;
-                              document.body.appendChild(a);
-                              a.click();
-                              document.body.removeChild(a);
-                              if (resolved.isObjectUrl) {
-                                window.setTimeout(() => URL.revokeObjectURL(resolved.objectUrl), 1500);
-                              }
-                            } catch (err) {
-                              notify(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Erro ao abrir ficheiro do livro.'
-                              );
-                            }
-                          }}
-                          className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-[#0F766E] hover:bg-emerald-100 cursor-pointer"
-                        >
-                          <span>📄 Ver Ficheiro: {b.fileName || 'PDF'}</span>
-                        </button>
-                      ) : b.format !== 'Físico (Entrega)' ? (
-                        <p className="mt-0.5 text-[11px] font-semibold text-amber-700">
-                          Sem ficheiro PDF anexado
-                        </p>
-                      ) : null}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-700">{b.sellerName}</td>
-                    <td className="py-3 px-4 text-xs text-slate-600">{b.format}</td>
-                    <td className="py-3 px-4 text-xs font-semibold">
-                      {b.status === 'published' ? (
-                        <span className="text-[#0F766E]">Publicado</span>
-                      ) : b.status === 'pending_approval' ? (
-                        <span className="text-amber-700">Aguarda Aprovação</span>
-                      ) : b.status === 'rejected' ? (
-                        <span className="text-red-700">Rejeitado</span>
-                      ) : (
-                        <span className="text-slate-500">Arquivado</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right font-semibold tabular-nums">
-                      {formatKz(b.priceKz)}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        {isMainAdmin ? (
-                          <>
-                            {b.status !== 'published' && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const res = await setBookStatus(b.id, 'published');
-                                  notify(
-                                    res.ok
-                                      ? `Livro "${b.title}" aprovado e publicado.`
-                                      : res.message
-                                  );
-                                }}
-                                className="px-2.5 py-1.5 text-xs font-semibold bg-[#0F766E] text-white rounded-lg cursor-pointer"
-                              >
-                                Aprovar e Publicar
-                              </button>
-                            )}
-                            {b.status === 'pending_approval' && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const res = await setBookStatus(b.id, 'rejected');
-                                  notify(res.message);
-                                }}
-                                className="px-2.5 py-1.5 text-xs font-semibold bg-red-50 text-red-700 border border-red-200 rounded-lg cursor-pointer"
-                              >
-                                Rejeitar
-                              </button>
-                            )}
-                            {b.status === 'published' && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const res = await setBookStatus(b.id, 'archived');
-                                  notify(res.message);
-                                }}
-                                className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg cursor-pointer"
-                              >
-                                Arquivar
-                              </button>
-                            )}
-                          </>
-                        ) : (
-                          <span className="text-[11px] font-semibold text-slate-500">
-                            {b.status === 'pending_approval'
-                              ? 'Aguarda Adm. Principal'
-                              : 'Controlo Adm. Principal'}
+                {state.books
+                  .filter((b) => {
+                    if (bookStatusFilter !== 'all' && b.status !== bookStatusFilter) return false;
+                    const q = bookSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      b.title.toLowerCase().includes(q) ||
+                      b.author.toLowerCase().includes(q) ||
+                      b.sellerName.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((b) => (
+                    <tr key={b.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-3 min-w-[220px]">
+                          <button
+                            type="button"
+                            onClick={() => setInspectBookId(b.id)}
+                            className="w-12 h-16 rounded-md overflow-hidden border border-slate-200 bg-slate-100 shrink-0 cursor-pointer"
+                            title="Inspecionar capa e ficheiro do livro"
+                          >
+                            <SmartImage
+                              src={b.imageUrl}
+                              alt={b.title}
+                              title={b.title}
+                              kind="book"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => setInspectBookId(b.id)}
+                              className="font-medium text-slate-900 hover:text-[#0F766E] text-left cursor-pointer block truncate max-w-[240px]"
+                            >
+                              {b.title}
+                            </button>
+                            <p className="text-xs text-slate-500">Autor: {b.author}</p>
+                            <p className="text-[11px] text-slate-400">{b.format}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700">{b.sellerName}</td>
+                      <td className="py-3 px-4 text-xs">
+                        {b.fileUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setInspectBookId(b.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-[#0F766E] hover:bg-emerald-100 cursor-pointer"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span className="truncate max-w-[160px]">
+                              {b.fileName || 'PDF'}
+                              {b.fileSizeBytes
+                                ? ` · ${formatBytesReadable(b.fileSizeBytes)}`
+                                : ''}
+                            </span>
+                          </button>
+                        ) : b.format !== 'Físico (Entrega)' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-red-50 border border-red-200 text-[11px] font-semibold text-red-700">
+                            Sem ficheiro anexado
                           </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-500">Livro Físico</span>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const runDeleteBook = async () => {
-                              const res = await deleteBook(b.id, 'Remoção administrativa de livro.');
-                              notify(res.message);
-                            };
-                            if (isMainAdmin) {
-                              void requirePinConfirmation(
-                                'Remover Livro da Plataforma',
-                                `Apagar permanentemente o livro "${b.title}".`,
-                                runDeleteBook
-                              );
-                            } else {
-                              void runDeleteBook();
-                            }
-                          }}
-                          aria-label="Remover livro"
-                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-semibold">
+                        {b.status === 'published' ? (
+                          <span className="text-[#0F766E]">Publicado</span>
+                        ) : b.status === 'pending_approval' ? (
+                          <span className="text-amber-700">Aguarda Aprovação</span>
+                        ) : b.status === 'rejected' ? (
+                          <span className="text-red-700">Rejeitado</span>
+                        ) : (
+                          <span className="text-slate-500">Arquivado</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right font-semibold tabular-nums">
+                        {formatKz(b.priceKz)}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setInspectBookId(b.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#0F766E] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Inspecionar Livro</span>
+                          </button>
+                          {isMainAdmin ? (
+                            <>
+                              {b.status !== 'published' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await setBookStatus(b.id, 'published');
+                                    notify(
+                                      res.ok
+                                        ? `Livro "${b.title}" aprovado e publicado.`
+                                        : res.message
+                                    );
+                                  }}
+                                  className="px-2.5 py-1.5 text-xs font-semibold bg-[#0F766E] text-white rounded-lg cursor-pointer"
+                                >
+                                  Aprovar
+                                </button>
+                              )}
+                              {b.status === 'pending_approval' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await setBookStatus(b.id, 'rejected');
+                                    notify(res.message);
+                                  }}
+                                  className="px-2.5 py-1.5 text-xs font-semibold bg-red-50 text-red-700 border border-red-200 rounded-lg cursor-pointer"
+                                >
+                                  Rejeitar
+                                </button>
+                              )}
+                              {b.status === 'published' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await setBookStatus(b.id, 'archived');
+                                    notify(res.message);
+                                  }}
+                                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg cursor-pointer"
+                                >
+                                  Arquivar
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-slate-500">
+                              {b.status === 'pending_approval'
+                                ? 'Aguarda Adm. Principal'
+                                : 'Controlo Adm. Principal'}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const runDeleteBook = async () => {
+                                const res = await deleteBook(
+                                  b.id,
+                                  'Remoção administrativa de livro.'
+                                );
+                                notify(res.message);
+                              };
+                              if (isMainAdmin) {
+                                void requirePinConfirmation(
+                                  'Remover Livro da Plataforma',
+                                  `Apagar permanentemente o livro "${b.title}".`,
+                                  runDeleteBook
+                                );
+                              } else {
+                                void runDeleteBook();
+                              }
+                            }}
+                            aria-label="Remover livro"
+                            className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
@@ -2589,14 +2784,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           )}
 
+          {/* Summary strip for Principal Admin inspection */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">Total de Salas</p>
+              <p className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
+                {state.virtualRooms.length}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">Ao Vivo Agora</p>
+              <p className="text-xl font-bold text-red-700 tabular-nums mt-0.5">
+                {state.virtualRooms.filter((r) => r.isLive).length}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">Aguardam Aprovação</p>
+              <p className="text-xl font-bold text-amber-700 tabular-nums mt-0.5">
+                {pendingVirtualRoomsCount}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">Comissões Salas (20%)</p>
+              <p className="text-xl font-bold text-[#0F766E] tabular-nums mt-0.5">
+                {formatKz(
+                  state.orders
+                    .filter((o) => o.itemType === 'virtual_room' && o.status === 'confirmed')
+                    .reduce((acc, o) => acc + o.platformCommissionKz, 0)
+                )}
+              </p>
+            </div>
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  Gestão de Salas Virtuais Pagas (Pacote Avançado)
+                  Gestão e Inspeção de Salas Virtuais Pagas
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Acompanhe o pagamento do pacote do formador, créditos de aulas ao vivo, alunos inscritos e comissões da plataforma (20%).
+                  Como Administrador Principal, entre em <strong>qualquer sala virtual</strong> criada por formadores para inspecionar a aula ao vivo, o chat único e os materiais de apoio.
                 </p>
               </div>
               {!isMainAdmin && (
@@ -2711,9 +2938,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onOpenVirtualRoom(room.id)}
-                                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D625B] rounded-lg cursor-pointer"
                               >
-                                Entrar na Sala
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>{room.isLive ? 'Inspecionar Ao Vivo' : 'Entrar e Inspecionar'}</span>
                               </button>
                             )}
                             {isMainAdmin && room.status !== 'published' && (
@@ -4708,6 +4936,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+      {/* Modal: Course & Video Quality Inspector */}
+      {inspectCourseId && (() => {
+        const target = state.courses.find((c) => c.id === inspectCourseId);
+        if (!target) return null;
+        return (
+          <AdminCourseVideoInspectorModal
+            course={target}
+            isMainAdmin={isMainAdmin}
+            onClose={() => setInspectCourseId(null)}
+            onOpenCoursePage={() => {
+              setInspectCourseId(null);
+              onOpenCourse(target.id);
+            }}
+            onSetStatus={async (nextStatus) => {
+              const res = await setCourseStatus(target.id, nextStatus);
+              notify(
+                res.ok
+                  ? `Estado do curso "${target.title}" atualizado.`
+                  : res.message
+              );
+            }}
+          />
+        );
+      })()}
+
+      {/* Modal: Book Quality Inspector */}
+      {inspectBookId && (() => {
+        const target = state.books.find((b) => b.id === inspectBookId);
+        if (!target) return null;
+        return (
+          <AdminBookQualityInspectorModal
+            book={target}
+            isMainAdmin={isMainAdmin}
+            onClose={() => setInspectBookId(null)}
+            onSetStatus={async (nextStatus) => {
+              const res = await setBookStatus(target.id, nextStatus);
+              notify(
+                res.ok
+                  ? `Estado do livro "${target.title}" atualizado.`
+                  : res.message
+              );
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };
