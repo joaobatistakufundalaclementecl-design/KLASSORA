@@ -18,10 +18,12 @@ import {
   CreditCard,
   ExternalLink,
   Hand,
+  Maximize2,
   Megaphone,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   Monitor,
   MonitorOff,
   PhoneOff,
@@ -168,6 +170,7 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
   const [liveBusy, setLiveBusy] = useState(false);
   const [showCheckout, setShowCheckout] = useState(false);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
+  const [stageExpanded, setStageExpanded] = useState(false);
   const [sideTab, setSideTab] = useState<
     'chat' | 'instructor_inbox' | 'materials' | 'participants'
   >('chat');
@@ -974,7 +977,7 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
   }
 
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-5">
+    <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
       {/* Top Room Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
         <div className="flex items-start sm:items-center gap-3 min-w-0">
@@ -1076,13 +1079,42 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
         </div>
       )}
 
-      {/* Main Workspace: Audio/Video Stage + Single Shared Chat */}
+      {/* Main Workspace: Spacious Audio/Video Stage + Single Shared Chat */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Video / Audio Stage */}
-        <div className="lg:col-span-7 xl:col-span-8 space-y-4">
-          <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-4">
+        <div
+          className={`${
+            stageExpanded ? 'lg:col-span-12' : 'lg:col-span-8 xl:col-span-9'
+          } space-y-4`}
+        >
+          <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 sm:p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+              <div className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                <span className="font-semibold text-white truncate">
+                  Palco de Vídeo da Sala Virtual
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStageExpanded((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 cursor-pointer shrink-0"
+              >
+                {stageExpanded ? (
+                  <>
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>Mostrar Chat ao Lado</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>Expandir Vídeo</span>
+                  </>
+                )}
+              </button>
+            </div>
             <div
-              className={`grid gap-3 ${
+              className={`grid gap-3 sm:gap-4 ${
                 remoteParticipants.length === 0
                   ? 'grid-cols-1'
                   : remoteParticipants.length === 1
@@ -1093,8 +1125,12 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
               {/* Local Participant Tile */}
               <div
                 className={`relative aspect-video rounded-xl overflow-hidden bg-slate-900 border-2 ${
-                  isHost ? 'border-[#0F766E]' : 'border-slate-700'
-                }`}
+                  remoteParticipants.length === 0 && stageExpanded
+                    ? 'min-h-[360px] sm:min-h-[540px]'
+                    : remoteParticipants.length === 0
+                    ? 'min-h-[280px] sm:min-h-[420px]'
+                    : ''
+                } ${isHost ? 'border-[#0F766E]' : 'border-slate-700'}`}
               >
                 <video
                   ref={localVideoRef}
@@ -1257,7 +1293,11 @@ export const VirtualRoomLiveView: React.FC<VirtualRoomLiveViewProps> = ({ roomId
         </div>
 
         {/* Right: Single Shared Chat + Área do Formador + Participants */}
-        <div className="lg:col-span-5 xl:col-span-4 bg-white border border-slate-200 rounded-2xl flex flex-col h-[640px] overflow-hidden">
+        <div
+          className={`${
+            stageExpanded ? 'lg:col-span-12 h-[420px]' : 'lg:col-span-4 xl:col-span-3 h-[680px]'
+          } bg-white border border-slate-200 rounded-2xl flex flex-col overflow-hidden`}
+        >
           {/* Panel Tabs */}
           <div className="flex items-center gap-1 p-2 bg-slate-50 border-b border-slate-200 shrink-0 overflow-x-auto">
             <button
